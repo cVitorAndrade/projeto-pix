@@ -1,21 +1,15 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import Link from "next/link"
+import { useEffect, useMemo, useState } from "react"
 import {
-  Activity,
   CheckCircle2,
-  KeyRound,
-  Laptop,
   Loader2,
   Lock,
   LockOpen,
-  LogIn,
-  MapPin,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
-  Smartphone,
   TriangleAlert,
   Wallet,
 } from "lucide-react"
@@ -32,20 +26,13 @@ import {
   AlertDialogMedia,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import {
-  LIMITE_POR_PIX,
-  contasUsuarioMock,
-  transacoesMock,
-  usuarioMock,
-} from "@/lib/mock-data"
-import { formatBRL, formatDataHora } from "@/lib/format"
+import { LIMITE_POR_PIX } from "@/lib/mock-data"
+import { formatBRL } from "@/lib/format"
 import { parseValor } from "@/lib/money"
-import type { Conta } from "@/lib/types"
-
-const delay = (ms = 700) => new Promise((r) => setTimeout(r, ms))
+import { apiContas, apiPix, ErroApi, sincronizarSessaoComApi } from "@/lib/api"
+import type { Conta, Transacao } from "@/lib/types"
 
 const cardClass = "rounded-xl border bg-card p-6 text-card-foreground shadow-xs sm:p-8"
-const inputClass = ""
 
 const VALORES_LIMITE_RAPIDO = [500, 1000, 2000, 5000]
 
@@ -56,139 +43,56 @@ const MOTIVOS_FRAUDE = [
   "Bloqueio preventivo temporário pelo titular",
 ]
 
-type CategoriaAtividade = "LOGIN" | "TRANSACAO" | "SEGURANCA"
-type NivelAtividade = "normal" | "aviso" | "critico"
-
-export type RegistroAtividade = {
-  id: number
-  categoria: CategoriaAtividade
-  nivel: NivelAtividade
-  evento: string // espelha Logs.evento (ex.: login_sucesso, conta_bloqueada, transferencia_realizada)
-  titulo: string
-  detalhe: string
-  dispositivo: string
-  ip: string
-  localizacao: string
-  dataHora: string
-  correlationId: string
-}
-
-const ATIVIDADES_INICIAIS: RegistroAtividade[] = [
-  {
-    id: 501,
-    categoria: "LOGIN",
-    nivel: "normal",
-    evento: "login_sucesso",
-    titulo: "Login realizado no navegador",
-    detalhe: `Sessão autenticada para ${usuarioMock.nome} (CPF ***.456.789-**).`,
-    dispositivo: "Linux · Chrome 131 (Sessão atual)",
-    ip: "177.45.112.84",
-    localizacao: "Quixadá, CE",
-    dataHora: "2026-11-17T09:50:00",
-    correlationId: "cid-9f8a7b6c",
-  },
-  {
-    id: 502,
-    categoria: "TRANSACAO",
-    nivel: "normal",
-    evento: "transferencia_agendada",
-    titulo: "Agendamento de PIX registrado (#10)",
-    detalhe: "PIX de R$ 850,00 agendado da conta 12345-6 para conta 98765-0.",
-    dispositivo: "Linux · Chrome 131",
-    ip: "177.45.112.84",
-    localizacao: "Quixadá, CE",
-    dataHora: "2026-11-17T09:10:00",
-    correlationId: "cid-7e6d5c4b",
-  },
-  {
-    id: 503,
-    categoria: "TRANSACAO",
-    nivel: "normal",
-    evento: "transferencia_realizada",
-    titulo: "Transferência PIX concluída (#3)",
-    detalhe: "Envio de R$ 64,80 da conta 12345-6 para conta 44200-1.",
-    dispositivo: "Android 15 · App Projeto PIX",
-    ip: "177.45.110.12",
-    localizacao: "Quixadá, CE",
-    dataHora: "2026-11-17T07:15:00",
-    correlationId: "cid-3a2b1c9d",
-  },
-  {
-    id: 504,
-    categoria: "SEGURANCA",
-    nivel: "critico",
-    evento: "conta_bloqueada",
-    titulo: "Conta 55555-1 bloqueada por suspeita de fraude",
-    detalhe: "Bloqueio preventivo ativado após tentativa de acesso não reconhecida.",
-    dispositivo: "Monitoramento Antifraude PIX",
-    ip: "189.12.204.51",
-    localizacao: "São Paulo, SP",
-    dataHora: "2026-11-16T22:14:00",
-    correlationId: "cid-fraude-551",
-  },
-  {
-    id: 505,
-    categoria: "LOGIN",
-    nivel: "aviso",
-    evento: "login_tentativa_falha",
-    titulo: "Tentativa de login com senha incorreta",
-    detalhe: "Acesso negado em novo dispositivo não reconhecido.",
-    dispositivo: "Windows 11 · Edge",
-    ip: "189.12.204.51",
-    localizacao: "São Paulo, SP",
-    dataHora: "2026-11-16T22:12:00",
-    correlationId: "cid-auth-err1",
-  },
-  {
-    id: 506,
-    categoria: "SEGURANCA",
-    nivel: "aviso",
-    evento: "chave_suspensa",
-    titulo: "Chave PIX m***@email.com suspensa",
-    detalhe: "Chave de e-mail da conta 12345-6 colocada em suspensão preventiva.",
-    dispositivo: "Android 15 · App Projeto PIX",
-    ip: "177.45.110.12",
-    localizacao: "Quixadá, CE",
-    dataHora: "2026-11-12T16:30:00",
-    correlationId: "cid-key-susp",
-  },
-  {
-    id: 507,
-    categoria: "LOGIN",
-    nivel: "normal",
-    evento: "login_sucesso",
-    titulo: "Login via aplicativo móvel",
-    detalhe: "Autenticação biométrica concluída com sucesso.",
-    dispositivo: "Android 15 · App Projeto PIX",
-    ip: "177.45.110.12",
-    localizacao: "Quixadá, CE",
-    dataHora: "2026-11-10T13:55:00",
-    correlationId: "cid-mob-1011",
-  },
-]
-
-function agoraLocalISO() {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-
 export function SegurancaManager() {
-  // TODO: GET /contas?usuarioId={id}
-  const [contas, setContas] = useState<Conta[]>(contasUsuarioMock)
-  const [numeroSelecionado, setNumeroSelecionado] = useState(contas[0].numeroConta)
+  const [contas, setContas] = useState<Conta[]>([])
+  const [transacoes, setTransacoes] = useState<Transacao[]>([])
+  const [carregando, setCarregando] = useState(true)
+  const [numeroSelecionado, setNumeroSelecionado] = useState("")
+  const [hojeISO, setHojeISO] = useState("")
 
-  // Funcionalidade 22: Limite Diário de Transações PIX por conta (padrão R$ 2.000,00 conforme TransacaoService.LIMITE_TRANSFERENCIA)
+  useEffect(() => {
+    let ativo = true
+    ;(async () => {
+      try {
+        const u = await sincronizarSessaoComApi()
+        if (!ativo) return
+        const agora = new Date()
+        const ano = agora.getFullYear()
+        const mes = String(agora.getMonth() + 1).padStart(2, "0")
+        const dia = String(agora.getDate()).padStart(2, "0")
+        setHojeISO(`${ano}-${mes}-${dia}`)
+
+        const [listaContas, listaTransacoes] = await Promise.all([
+          apiContas.listar(u.id),
+          apiPix.listarTransacoes({ usuarioId: u.id }),
+        ])
+        if (ativo) {
+          setContas(listaContas)
+          setTransacoes(listaTransacoes)
+          setNumeroSelecionado((atual) =>
+            listaContas.some((c) => c.numeroConta === atual)
+              ? atual
+              : (listaContas[0]?.numeroConta ?? "")
+          )
+        }
+      } catch {
+        /* mantém vazio se offline */
+      } finally {
+        if (ativo) setCarregando(false)
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [])
+
+  // Limite Diário de Transações PIX por conta (padrão R$ 2.000,00 conforme TransacaoService.LIMITE_TRANSFERENCIA)
   const [limitesPorConta, setLimitesPorConta] = useState<
     Record<string, { diario: number; porTransacao: number }>
-  >({
-    "12345-6": { diario: LIMITE_POR_PIX, porTransacao: LIMITE_POR_PIX },
-    "55555-1": { diario: 1000, porTransacao: 1000 },
-    "77777-3": { diario: 3000, porTransacao: LIMITE_POR_PIX },
-  })
+  >({})
 
   const conta = contas.find((c) => c.numeroConta === numeroSelecionado) ?? contas[0]
-  const limiteAtual = limitesPorConta[conta.numeroConta] ?? {
+  const limiteAtual = (conta ? limitesPorConta[conta.numeroConta] : undefined) ?? {
     diario: LIMITE_POR_PIX,
     porTransacao: LIMITE_POR_PIX,
   }
@@ -200,17 +104,13 @@ export function SegurancaManager() {
     limiteAtual.porTransacao.toFixed(2).replace(".", ",")
   )
   const [erroLimite, setErroLimite] = useState<string | null>(null)
-  const [salvandoLimite, setSalvandoLimite] = useState(false)
   const [avisoGeral, setAvisoGeral] = useState<string | null>(null)
+  const [erroApi, setErroApi] = useState<string | null>(null)
 
-  // Funcionalidade 21: Bloquear / Desbloquear Conta por Suspeita de Fraude
+  // Bloquear / Desbloquear Conta por Suspeita de Fraude
   const [dialogBloqueio, setDialogBloqueio] = useState<Conta | null>(null)
   const [motivoBloqueio, setMotivoBloqueio] = useState(MOTIVOS_FRAUDE[0])
   const [processandoBloqueio, setProcessandoBloqueio] = useState(false)
-
-  // Funcionalidade 28: Histórico de Logins e Atividades
-  const [atividades, setAtividades] = useState<RegistroAtividade[]>(ATIVIDADES_INICIAIS)
-  const [filtroAtividade, setFiltroAtividade] = useState<"TODAS" | CategoriaAtividade>("TODAS")
 
   function trocarConta(novoNumero: string) {
     setNumeroSelecionado(novoNumero)
@@ -222,20 +122,22 @@ export function SegurancaManager() {
     setLimiteTransacaoTxt(lim.porTransacao.toFixed(2).replace(".", ","))
     setErroLimite(null)
     setAvisoGeral(null)
+    setErroApi(null)
   }
 
-  // Calcula quanto a conta selecionada já movimentou (enviou) no dia (2026-11-17)
+  // Calcula quanto a conta selecionada já movimentou (enviou) no dia atual na API
   const utilizadoHoje = useMemo(() => {
-    const soma = transacoesMock
+    if (!conta || !hojeISO) return 0
+    const soma = transacoes
       .filter(
         (t) =>
           t.contaOrigem === conta.numeroConta &&
-          t.dataHora.startsWith("2026-11-17") &&
-          (t.status === "CONCLUIDA" || t.status === "PENDENTE")
+          t.dataHora.startsWith(hojeISO) &&
+          t.status === "CONCLUIDA"
       )
       .reduce((acc, t) => acc + t.valor, 0)
     return Math.round(soma * 100) / 100
-  }, [conta.numeroConta])
+  }, [conta, transacoes, hojeISO])
 
   const percentualUso = Math.min(
     100,
@@ -243,8 +145,8 @@ export function SegurancaManager() {
   )
   const disponivelHoje = Math.max(0, Math.round((limiteAtual.diario - utilizadoHoje) * 100) / 100)
 
-  // Funcionalidade 22: Salvar novo limite diário de transações
-  async function handleSalvarLimite(e: React.FormEvent) {
+  // Salvar novo limite diário de transações
+  function handleSalvarLimite(e: React.FormEvent) {
     e.preventDefault()
     setErroLimite(null)
     setAvisoGeral(null)
@@ -264,90 +166,80 @@ export function SegurancaManager() {
     if (!limiteTransacaoTxt.trim() || novoPorPix === null || novoPorPix <= 0) {
       return setErroLimite("Informe um limite por transação válido maior que zero.")
     }
+    if (novoPorPix > LIMITE_POR_PIX) {
+      return setErroLimite(
+        `O teto máximo por transação PIX na API é de ${formatBRL(LIMITE_POR_PIX)}.`
+      )
+    }
     if (novoPorPix > novoDiario) {
       return setErroLimite(
         "O limite por transação não pode ser maior que o limite diário total."
       )
     }
 
-    setSalvandoLimite(true)
-    // TODO: Funcionalidade 22 — atualizar limite diário da conta
-    await delay(650)
-
     setLimitesPorConta((atuais) => ({
       ...atuais,
       [conta.numeroConta]: { diario: novoDiario, porTransacao: novoPorPix },
     }))
 
-    const novoEvento: RegistroAtividade = {
-      id: Math.max(500, ...atividades.map((a) => a.id)) + 1,
-      categoria: "SEGURANCA",
-      nivel: "normal",
-      evento: "limite_diario_alterado",
-      titulo: `Limite diário da conta ${conta.numeroConta} atualizado`,
-      detalhe: `Novo limite diário: ${formatBRL(novoDiario)} · Limite por PIX: ${formatBRL(novoPorPix)}.`,
-      dispositivo: "Linux · Chrome 131 (Sessão atual)",
-      ip: "177.45.112.84",
-      localizacao: "Quixadá, CE",
-      dataHora: agoraLocalISO(),
-      correlationId: `cid-lim-${Date.now().toString(36).slice(-5)}`,
-    }
-    setAtividades((lista) => [novoEvento, ...lista])
-    setSalvandoLimite(false)
     setAvisoGeral(
       `Limites da conta ${conta.numeroConta} atualizados: ${formatBRL(novoDiario)} por dia e ${formatBRL(novoPorPix)} por transação.`
     )
   }
 
-  // Funcionalidade 21: Bloquear ou Desbloquear Conta por Suspeita de Fraude
+  // Bloquear ou Desbloquear Conta por Suspeita de Fraude na API (POST/DELETE /contas/{numero}/bloqueio)
   async function handleConfirmarBloqueio() {
     if (!dialogBloqueio) return
     setProcessandoBloqueio(true)
     setAvisoGeral(null)
-    // TODO: POST /contas/{numero}/bloqueio  |  DELETE /contas/{numero}/bloqueio
-    await delay(750)
-
+    setErroApi(null)
     const alvo = dialogBloqueio
     const bloqueando = !alvo.bloqueada
 
-    setContas((lista) =>
-      lista.map((c) =>
-        c.numeroConta === alvo.numeroConta ? { ...c, bloqueada: bloqueando } : c
+    try {
+      const atualizada = bloqueando
+        ? await apiContas.bloquear(alvo.numeroConta)
+        : await apiContas.desbloquear(alvo.numeroConta)
+      setContas((lista) =>
+        lista.map((c) => (c.numeroConta === alvo.numeroConta ? atualizada : c))
       )
-    )
-
-    const novoEvento: RegistroAtividade = {
-      id: Math.max(500, ...atividades.map((a) => a.id)) + 1,
-      categoria: "SEGURANCA",
-      nivel: bloqueando ? "critico" : "normal",
-      evento: bloqueando ? "conta_bloqueada" : "conta_desbloqueada",
-      titulo: bloqueando
-        ? `Conta ${alvo.numeroConta} bloqueada por suspeita de fraude`
-        : `Conta ${alvo.numeroConta} desbloqueada pelo titular`,
-      detalhe: bloqueando
-        ? `Motivo registrado: ${motivoBloqueio}.`
-        : `Movimentações PIX reabilitadas para a conta ${alvo.numeroConta}.`,
-      dispositivo: "Linux · Chrome 131 (Sessão atual)",
-      ip: "177.45.112.84",
-      localizacao: "Quixadá, CE",
-      dataHora: agoraLocalISO(),
-      correlationId: `cid-sec-${Date.now().toString(36).slice(-5)}`,
+      setAvisoGeral(
+        bloqueando
+          ? `Conta ${alvo.numeroConta} bloqueada preventivamente na API por segurança.`
+          : `Conta ${alvo.numeroConta} desbloqueada na API e pronta para uso.`
+      )
+    } catch (err) {
+      setErroApi(
+        err instanceof ErroApi ? err.message : "Erro ao atualizar bloqueio da conta na API."
+      )
+    } finally {
+      setProcessandoBloqueio(false)
+      setDialogBloqueio(null)
     }
+  }
 
-    setAtividades((lista) => [novoEvento, ...lista])
-    setProcessandoBloqueio(false)
-    setDialogBloqueio(null)
-    setAvisoGeral(
-      bloqueando
-        ? `Conta ${alvo.numeroConta} bloqueada preventivamente por segurança.`
-        : `Conta ${alvo.numeroConta} desbloqueada e pronta para uso.`
+  if (carregando) {
+    return (
+      <div className="flex items-center justify-center gap-2 rounded-xl border bg-card py-16 text-sm text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" /> Carregando configurações de segurança...
+      </div>
     )
   }
 
-  const atividadesFiltradas = useMemo(() => {
-    if (filtroAtividade === "TODAS") return atividades
-    return atividades.filter((a) => a.categoria === filtroAtividade)
-  }, [atividades, filtroAtividade])
+  if (!conta) {
+    return (
+      <section className={`${cardClass} flex flex-col items-center justify-center gap-3 py-16 text-center`}>
+        <Wallet className="size-10 text-muted-foreground" />
+        <h2 className="text-lg font-semibold">Você ainda não possui uma conta bancária</h2>
+        <p className="max-w-sm text-sm text-muted-foreground">
+          Crie uma conta em Minhas Contas para configurar limites diários e bloqueio preventivo.
+        </p>
+        <Button render={<Link href="/contas" />} nativeButton={false} variant="outline">
+          Ir para Minhas Contas
+        </Button>
+      </section>
+    )
+  }
 
   return (
     <>
@@ -355,7 +247,7 @@ export function SegurancaManager() {
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">Segurança e Limites</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Configure seu limite diário de transferências PIX, bloqueie sua conta em caso de suspeita de fraude e audite os logins e atividades.
+            Configure seu limite diário de transferências PIX e bloqueie sua conta na API em caso de suspeita de fraude.
           </p>
         </div>
 
@@ -382,19 +274,28 @@ export function SegurancaManager() {
       {avisoGeral && (
         <p
           role="status"
-          className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-600 dark:text-emerald-400"
+          className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-400"
         >
           <CheckCircle2 className="size-4 shrink-0" /> {avisoGeral}
         </p>
       )}
 
+      {erroApi && (
+        <p
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <TriangleAlert className="size-4 shrink-0" /> {erroApi}
+        </p>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-2">
-        {/* Funcionalidade 22: Definir Limite de Transações Diárias */}
+        {/* Definir Limite de Transações Diárias */}
         <section aria-labelledby="limites-titulo" className={`${cardClass} flex flex-col gap-5`}>
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 id="limites-titulo" className="flex items-center gap-2 text-lg font-semibold">
-                <SlidersHorizontal className="size-5 text-primary" /> Limite Diário de Transações (22)
+                <SlidersHorizontal className="size-5 text-primary" /> Limite Diário de Transações
               </h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 Defina o valor máximo diário e por operação PIX para a conta{" "}
@@ -414,7 +315,7 @@ export function SegurancaManager() {
                 <strong className="text-foreground">{formatBRL(utilizadoHoje)}</strong> de{" "}
                 <strong className="text-primary">{formatBRL(limiteAtual.diario)}</strong>
               </span>
-              <span className="font-medium text-emerald-700 dark:text-emerald-600 dark:text-emerald-400">
+              <span className="font-medium text-emerald-700 dark:text-emerald-400">
                 Disponível: {formatBRL(disponivelHoje)}
               </span>
             </div>
@@ -439,7 +340,7 @@ export function SegurancaManager() {
 
             <p className="mt-2 text-[11px] text-muted-foreground">
               Teto atual por PIX individual:{" "}
-              <strong className="text-foreground">{formatBRL(limiteAtual.porTransacao)}</strong>
+              <strong className="text-foreground">{formatBRL(limiteAtual.porTransacao)}</strong> (limite máximo da API: {formatBRL(LIMITE_POR_PIX)})
             </p>
           </div>
 
@@ -459,7 +360,6 @@ export function SegurancaManager() {
                     setErroLimite(null)
                   }}
                   aria-invalid={!!erroLimite}
-                  className={inputClass}
                 />
               </div>
 
@@ -477,7 +377,6 @@ export function SegurancaManager() {
                     setErroLimite(null)
                   }}
                   aria-invalid={!!erroLimite}
-                  className={inputClass}
                 />
               </div>
             </div>
@@ -516,28 +415,24 @@ export function SegurancaManager() {
             <Button
               id="salvar-limite-btn"
               type="submit"
-              disabled={salvandoLimite || conta.bloqueada}
+              disabled={conta.bloqueada}
               className="mt-auto h-11 bg-primary text-primary-foreground hover:bg-primary/90"
             >
-              {salvandoLimite ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                "Salvar limite diário"
-              )}
+              Salvar limite diário
             </Button>
           </form>
         </section>
 
-        {/* Funcionalidade 21: Bloquear Conta por Suspeita de Fraude */}
+        {/* Bloquear Conta por Suspeita de Fraude */}
         <section aria-labelledby="bloqueio-fraude-titulo" className={`${cardClass} flex flex-col justify-between gap-5`}>
           <div className="flex flex-col gap-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 id="bloqueio-fraude-titulo" className="flex items-center gap-2 text-lg font-semibold">
-                  <ShieldAlert className="size-5 text-rose-600 dark:text-rose-400" /> Bloqueio por Suspeita de Fraude (21)
+                  <ShieldAlert className="size-5 text-rose-600 dark:text-rose-400" /> Bloqueio por Suspeita de Fraude
                 </h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Bloqueie preventivamente qualquer uma de suas contas caso identifique atividade suspeita, perda do celular ou tentativa de golpe.
+                  Bloqueie preventivamente qualquer uma de suas contas na API caso identifique atividade suspeita, perda do celular ou tentativa de golpe.
                 </p>
               </div>
             </div>
@@ -557,7 +452,7 @@ export function SegurancaManager() {
                       className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${
                         c.bloqueada
                           ? "bg-destructive/10 text-destructive"
-                          : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-600 dark:text-emerald-400"
+                          : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400"
                       }`}
                     >
                       {c.bloqueada ? <Lock className="size-5" /> : <ShieldCheck className="size-5" />}
@@ -566,11 +461,11 @@ export function SegurancaManager() {
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-foreground">Conta {c.numeroConta}</span>
                         {c.bloqueada ? (
-                          <span className="rounded-full bg-destructive/15 px-2 py-0.5 text-[10px] font-semibold text-red-200">
+                          <span className="rounded-full bg-destructive/15 px-2 py-0.5 text-[10px] font-semibold text-destructive">
                             Bloqueada por segurança
                           </span>
                         ) : (
-                          <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-600 dark:text-emerald-400">
+                          <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
                             Protegida · Ativa
                           </span>
                         )}
@@ -591,7 +486,7 @@ export function SegurancaManager() {
                       setMotivoBloqueio(MOTIVOS_FRAUDE[0])
                       setDialogBloqueio(c)
                     }}
-                    className={c.bloqueada ? " text-foreground" : undefined}
+                    className={c.bloqueada ? "text-foreground" : undefined}
                   >
                     {c.bloqueada ? (
                       <>
@@ -609,131 +504,12 @@ export function SegurancaManager() {
           </div>
 
           <p className="rounded-xl border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-            Enquanto uma conta estiver bloqueada (<code className="font-mono text-primary">POST /contas/&#123;numero&#125;/bloqueio</code>), todas as transferências de entrada, saída e alterações de chaves ficam temporariamente suspensas.
+            Enquanto uma conta estiver bloqueada (<code className="font-mono text-primary">POST /contas/&#123;numero&#125;/bloqueio</code>), todas as transferências de entrada, saída e alterações de chaves ficam suspensas na API.
           </p>
         </section>
       </div>
 
-      {/* Funcionalidade 28: Consulta de Histórico de Logins e Atividades */}
-      <section aria-labelledby="historico-atividades-titulo" className={cardClass}>
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
-          <div>
-            <h2 id="historico-atividades-titulo" className="flex items-center gap-2 text-lg font-semibold">
-              <Activity className="size-5 text-primary" /> Histórico de Logins e Atividades (28)
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Auditoria de acessos, dispositivos conectados, alterações de limites, bloqueios e transações realizadas.
-            </p>
-          </div>
-
-          <div
-            role="group"
-            aria-label="Filtrar atividades por categoria"
-            className="flex flex-wrap gap-1.5"
-          >
-            {(
-              [
-                { id: "TODAS", label: `Todas (${atividades.length})` },
-                { id: "LOGIN", label: "Logins e Sessões" },
-                { id: "SEGURANCA", label: "Segurança e Limites" },
-                { id: "TRANSACAO", label: "Transações PIX" },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                aria-pressed={filtroAtividade === f.id}
-                onClick={() => setFiltroAtividade(f.id)}
-                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                  filtroAtividade === f.id
-                    ? "border-primary bg-primary/10 text-foreground"
-                    : "border-border bg-muted/50 text-muted-foreground hover:bg-muted"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <ul className="divide-y divide-border">
-          {atividadesFiltradas.map((a) => {
-            const ehMobile = a.dispositivo.toLowerCase().includes("android")
-            return (
-              <li
-                key={a.id}
-                className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center"
-              >
-                <div className="flex items-start gap-3.5">
-                  <span
-                    className={`mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl ${
-                      a.nivel === "critico"
-                        ? "bg-destructive/10 text-destructive"
-                        : a.nivel === "aviso"
-                          ? "bg-amber-500/20 text-amber-700 dark:text-amber-400"
-                          : "bg-muted text-primary"
-                    }`}
-                  >
-                    {a.categoria === "LOGIN" ? (
-                      <LogIn className="size-5" />
-                    ) : a.categoria === "SEGURANCA" ? (
-                      <Shield className="size-5" />
-                    ) : (
-                      <KeyRound className="size-5" />
-                    )}
-                  </span>
-
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground">{a.titulo}</span>
-                      <span className="rounded bg-muted px-2 py-0.5 font-mono text-[10px] text-primary">
-                        {a.evento}
-                      </span>
-                      {a.nivel === "critico" && (
-                        <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-[10px] font-semibold text-destructive">
-                          Crítico
-                        </span>
-                      )}
-                      {a.nivel === "aviso" && (
-                        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
-                          Atenção
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="mt-1 text-xs text-muted-foreground">{a.detalhe}</p>
-
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                      <span className="inline-flex items-center gap-1">
-                        {ehMobile ? (
-                          <Smartphone className="size-3.5 text-muted-foreground" />
-                        ) : (
-                          <Laptop className="size-3.5 text-muted-foreground" />
-                        )}
-                        {a.dispositivo}
-                      </span>
-                      <span>·</span>
-                      <span className="inline-flex items-center gap-1">
-                        <MapPin className="size-3.5 text-primary" /> {a.localizacao}
-                      </span>
-                      <span>·</span>
-                      <span className="font-mono">IP {a.ip}</span>
-                      <span>·</span>
-                      <span className="font-mono text-slate-500">{a.correlationId}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="shrink-0 text-left text-xs text-muted-foreground sm:text-right">
-                  {formatDataHora(a.dataHora)}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-      </section>
-
-      {/* Modal de Confirmação de Bloqueio / Desbloqueio por Suspeita de Fraude (Funcionalidade 21) */}
+      {/* Modal de Confirmação de Bloqueio / Desbloqueio por Suspeita de Fraude */}
       <AlertDialog
         open={!!dialogBloqueio}
         onOpenChange={(o) => !o && !processandoBloqueio && setDialogBloqueio(null)}
@@ -756,15 +532,15 @@ export function SegurancaManager() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {dialogBloqueio?.bloqueada
-                ? `A conta ${dialogBloqueio.numeroConta} voltará a poder enviar, receber e movimentar valores via PIX imediatamente.`
-                : `Enquanto a conta ${dialogBloqueio?.numeroConta} estiver bloqueada, nenhuma transação PIX, depósito ou alteração de chave poderá ser realizada.`}
+                ? `A conta ${dialogBloqueio.numeroConta} voltará a permitir transferências PIX, depósitos e gerenciamento de chaves.`
+                : `Ao bloquear a conta ${dialogBloqueio?.numeroConta}, todas as operações PIX de envio, recebimento, depósito e alteração de chaves serão imediatamente impedidas pela API.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
 
           {!dialogBloqueio?.bloqueada && (
-            <div className="flex flex-col gap-1.5 py-2">
+            <div className="flex flex-col gap-2 py-2">
               <Label htmlFor="motivo-fraude-select" className="text-xs">
-                Motivo do bloqueio de segurança
+                Motivo do bloqueio preventivo
               </Label>
               <select
                 id="motivo-fraude-select"
@@ -784,7 +560,7 @@ export function SegurancaManager() {
           <AlertDialogFooter>
             <AlertDialogCancel disabled={processandoBloqueio}>Cancelar</AlertDialogCancel>
             <Button
-              id="confirmar-bloqueio-seguranca-btn"
+              id="confirmar-bloqueio-fraude-btn"
               variant={dialogBloqueio?.bloqueada ? "default" : "destructive"}
               disabled={processandoBloqueio}
               onClick={handleConfirmarBloqueio}
@@ -794,7 +570,7 @@ export function SegurancaManager() {
               ) : dialogBloqueio?.bloqueada ? (
                 "Confirmar desbloqueio"
               ) : (
-                "Bloquear conta agora"
+                "Confirmar bloqueio por fraude"
               )}
             </Button>
           </AlertDialogFooter>

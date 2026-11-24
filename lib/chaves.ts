@@ -97,10 +97,85 @@ export function formatChave(tipo: string, valor: string) {
   }
 }
 
-// TODO: POST /chaves/gerar
+export type ResultadoDeteccaoChave =
+  | { valida: true; tipo: TipoChave; valor: string }
+  | { valida: false; tipo: TipoChave; motivo: string }
+
+/**
+ * Detecta automaticamente o tipo da chave PIX a partir do valor digitado
+ * (E-mail, Aleatória/UUID, CNPJ, Telefone ou CPF) e valida o formato.
+ * Para 11 dígitos numéricos, prioriza CPF caso coincida com o CPF do titular
+ * (ou se não tiver formato de celular com 9º dígito após o DDD).
+ */
+export function detectarENormalizarChave(
+  bruto: string,
+  cpfTitular?: string
+): ResultadoDeteccaoChave {
+  const texto = bruto.trim()
+  if (!texto) {
+    return { valida: false, tipo: "CPF", motivo: "Informe o valor da chave PIX." }
+  }
+
+  // 1. E-mail (contém @ ou letras fora do padrão hexadecimal de UUID)
+  if (texto.includes("@")) {
+    const r = normalizar("EMAIL", texto)
+    return r.valida
+      ? { valida: true, tipo: "EMAIL", valor: r.valor }
+      : { valida: false, tipo: "EMAIL", motivo: r.motivo }
+  }
+
+  // 2. Chave Aleatória (UUID)
+  const lower = texto.toLowerCase()
+  if (UUID_RE.test(lower) || (/^[0-9a-f-]{20,}$/.test(lower) && lower.includes("-"))) {
+    const r = normalizar("ALEATORIA", lower)
+    return r.valida
+      ? { valida: true, tipo: "ALEATORIA", valor: r.valor }
+      : { valida: false, tipo: "ALEATORIA", motivo: r.motivo }
+  }
+
+  // Se possui letras mas não tem @ e não é UUID, assume tentativa de E-mail
+  if (/[a-zA-Z]/.test(texto)) {
+    return { valida: false, tipo: "EMAIL", motivo: "E-mail em formato inválido." }
+  }
+
+  // 3. Apenas números / pontuação numérica (CPF, CNPJ ou Telefone)
+  const digitos = onlyDigits(texto)
+
+  if (digitos.length === 14 || texto.includes("/")) {
+    const r = normalizar("CNPJ", digitos)
+    return r.valida
+      ? { valida: true, tipo: "CNPJ", valor: r.valor }
+      : { valida: false, tipo: "CNPJ", motivo: r.motivo }
+  }
+
+  if (digitos.length === 10 || texto.includes("(") || texto.includes(")")) {
+    const r = normalizar("TELEFONE", digitos)
+    return r.valida
+      ? { valida: true, tipo: "TELEFONE", valor: r.valor }
+      : { valida: false, tipo: "TELEFONE", motivo: r.motivo }
+  }
+
+  if (digitos.length === 11) {
+    const cpfLimpo = cpfTitular ? onlyDigits(cpfTitular) : ""
+    // Se tem pontos no formato 000.000.000-00 ou bate com o CPF do titular, é CPF
+    if (texto.includes(".") || (cpfLimpo && digitos === cpfLimpo)) {
+      return { valida: true, tipo: "CPF", valor: digitos }
+    }
+    // Se não bate com o CPF do titular e o 3º dígito é 9 (celular DDD + 9xxxx-xxxx), quando há cpfTitular conhecido é Telefone
+    if (cpfLimpo && digitos !== cpfLimpo && digitos[2] === "9") {
+      return { valida: true, tipo: "TELEFONE", valor: digitos }
+    }
+    return { valida: true, tipo: "CPF", valor: digitos }
+  }
+
+  return {
+    valida: false,
+    tipo: "CPF",
+    motivo:
+      "Chave inválida. Digite um CPF (11 dígitos), CNPJ (14 dígitos), Telefone com DDD (10 ou 11 dígitos), E-mail ou Chave Aleatória.",
+  }
+}
+
 export function gerarChaveAleatoria() {
   return crypto.randomUUID()
 }
-
-// Chaves de outros titulares (simulam chaves já cadastradas no sistema).
-export const CHAVES_EXTERNAS = ["joao@email.com", "85911112222"]

@@ -57,3 +57,57 @@ export function gerarBrCode({
 
   return corpo + crc16(corpo)
 }
+
+export type BrCodeExtraido = {
+  chave: string
+  valor?: number
+  nome?: string
+}
+
+function parseTlvMap(payload: string): Map<string, string> {
+  const mapa = new Map<string, string>()
+  let i = 0
+  while (i + 4 <= payload.length) {
+    const id = payload.slice(i, i + 2)
+    const tam = Number.parseInt(payload.slice(i + 2, i + 4), 10)
+    if (Number.isNaN(tam) || tam < 0 || i + 4 + tam > payload.length) break
+    const val = payload.slice(i + 4, i + 4 + tam)
+    mapa.set(id, val)
+    i += 4 + tam
+  }
+  return mapa
+}
+
+/**
+ * Decodifica um código "PIX Copia e Cola" (BR Code padrão EMV® / Banco Central)
+ * extraindo a chave PIX (campo 26 -> subcampo 01) e o valor opcional (campo 54).
+ */
+export function extrairDadosBrCode(codigoBruto: string): BrCodeExtraido | null {
+  const limpo = codigoBruto.trim()
+  if (!limpo.startsWith("000201")) return null
+
+  const raiz = parseTlvMap(limpo)
+  const campo26 = raiz.get("26")
+  if (!campo26) return null
+
+  const sub26 = parseTlvMap(campo26)
+  const gui = sub26.get("00")?.toLowerCase()
+  let chave = sub26.get("01")?.trim()
+  if (gui !== "br.gov.bcb.pix" || !chave) return null
+
+  // Se for telefone com DDI +55 (ex.: +5585988888888), remove o +55 para bater com o formato da API
+  if (chave.startsWith("+55") && /^\+55\d{10,11}$/.test(chave)) {
+    chave = chave.slice(3)
+  }
+
+  const campo54 = raiz.get("54")
+  const valorNum = campo54 ? Number.parseFloat(campo54) : undefined
+  const valor =
+    valorNum !== undefined && !Number.isNaN(valorNum) && valorNum > 0
+      ? Math.round(valorNum * 100) / 100
+      : undefined
+
+  const nome = raiz.get("59")
+
+  return { chave, valor, nome }
+}

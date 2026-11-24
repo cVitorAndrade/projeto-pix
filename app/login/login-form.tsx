@@ -3,22 +3,30 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
-import { Loader2 } from "lucide-react"
+import { Loader2, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { PasswordInput } from "@/components/password-input"
 import { isValidCpf, isValidEmail } from "@/lib/validation"
+import {
+  apiUsuarios,
+  ErroApi,
+  setUsuarioSessao,
+  sincronizarSessaoComApi,
+} from "@/lib/api"
 
 export function LoginForm() {
   const router = useRouter()
-  const [identifier, setIdentifier] = useState("")
-  const [password, setPassword] = useState("")
+  const [identifier, setIdentifier] = useState("maria@email.com")
+  const [password, setPassword] = useState("123456")
   const [errors, setErrors] = useState<{ identifier?: string; password?: string }>({})
+  const [apiError, setApiError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    setApiError(null)
     const next: typeof errors = {}
     const id = identifier.trim()
     if (!id) next.identifier = "Informe seu CPF ou e-mail."
@@ -29,14 +37,38 @@ export function LoginForm() {
     if (Object.keys(next).length) return
 
     setLoading(true)
-    // TODO: integrar com a API de autenticação quando disponível
-    await new Promise((r) => setTimeout(r, 800))
-    setLoading(false)
-    router.push("/dashboard")
+    try {
+      // Garante que a API tenha dados iniciais se acabou de subir
+      await sincronizarSessaoComApi()
+      const autenticado = await apiUsuarios.login({
+        login: id,
+        senha: password,
+      })
+
+      setUsuarioSessao(autenticado)
+      router.push("/dashboard")
+    } catch (err) {
+      if (err instanceof ErroApi) {
+        setApiError(err.message)
+      } else {
+        setApiError("Não foi possível conectar à API PIX na porta 7070.")
+      }
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
+      {apiError && (
+        <p
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+        >
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" /> {apiError}
+        </p>
+      )}
+
       <div className="flex flex-col gap-2">
         <Label htmlFor="identifier">CPF ou e-mail</Label>
         <Input

@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -15,12 +15,8 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import {
-  contasExternasDiretorioMock,
-  contasUsuarioMock,
-  transacoesMock,
-} from "@/lib/mock-data"
 import { formatBRL, formatData, formatDataHora } from "@/lib/format"
+import { apiContas, apiPix, sincronizarSessaoComApi, useUsuarioAtivo } from "@/lib/api"
 import type { Conta, StatusTransacao, Transacao } from "@/lib/types"
 
 const cardClass = "rounded-xl border bg-card p-6 text-card-foreground shadow-xs sm:p-8"
@@ -41,35 +37,89 @@ function extrairDataISO(dataHora: string) {
 }
 
 export function ExtratoManager() {
-  // TODO: GET /contas?usuarioId={id}
-  const [contas] = useState<Conta[]>(contasUsuarioMock)
-  // TODO: Funcionalidade 15 — GET /transacoes  |  GET /contas/{numero}/extrato
-  // TODO: Funcionalidade 16 — GET /transacoes?data=AAAA-MM-DD (TransacaoService.filtrarPorData)
-  const [transacoes] = useState<Transacao[]>(transacoesMock)
+  const usuarioAtivo = useUsuarioAtivo()
+  const [contas, setContas] = useState<Conta[]>([])
+  const [todasContasSistema, setTodasContasSistema] = useState<Conta[]>([])
+  const [transacoes, setTransacoes] = useState<Transacao[]>([])
+  const [todasDatasUsuario, setTodasDatasUsuario] = useState<string[]>([])
 
   // "TODAS" mostra todas as contas do usuário; ou seleciona uma conta específica
-  const [contaSelecionada, setContaSelecionada] = useState<string>(contas[0].numeroConta)
+  const [contaSelecionada, setContaSelecionada] = useState<string>("TODAS")
   const [dataFiltro, setDataFiltro] = useState<string>("")
   const [direcao, setDirecao] = useState<FiltroDirecao>("TODAS")
+
+  useEffect(() => {
+    let ativo = true
+    ;(async () => {
+      try {
+        const u = await sincronizarSessaoComApi()
+        if (!ativo) return
+        const [listaContas, todasContas, txUsuario] = await Promise.all([
+          apiContas.listar(u.id),
+          apiContas.listar(),
+          apiPix.listarTransacoes({ usuarioId: u.id }),
+        ])
+        if (!ativo) return
+        setContas(listaContas)
+        setTodasContasSistema(todasContas)
+        setContaSelecionada((atual) =>
+          atual === "TODAS" || listaContas.some((c) => c.numeroConta === atual)
+            ? atual
+            : (listaContas[0]?.numeroConta ?? "TODAS")
+        )
+        const unicas = Array.from(new Set(txUsuario.map((t) => extrairDataISO(t.dataHora)))).sort(
+          (a, b) => b.localeCompare(a)
+        )
+        setTodasDatasUsuario(unicas)
+      } catch {
+        /* mantém fallback */
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [usuarioAtivo.id])
+
+  // Consulta o endpoint da API conforme o filtro de data (GET /transacoes?data=AAAA-MM-DD ou ?usuarioId={id})
+  useEffect(() => {
+    let ativo = true
+    ;(async () => {
+      try {
+        const u = await sincronizarSessaoComApi()
+        if (!ativo) return
+        const listaTransacoes = dataFiltro
+          ? await apiPix.listarTransacoes({ data: dataFiltro })
+          : await apiPix.listarTransacoes({ usuarioId: u.id })
+        if (ativo) setTransacoes(listaTransacoes)
+      } catch {
+        /* mantém estado atual */
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [usuarioAtivo.id, dataFiltro])
 
   const numerosMinhasContas = useMemo(
     () => new Set(contas.map((c) => c.numeroConta)),
     [contas]
   )
 
-  // Mapa auxiliar para exibir o nome do titular de qualquer conta conhecida
+  // Mapa auxiliar para exibir o nome do titular de qualquer conta conhecida na API
   const titularPorConta = useMemo(() => {
     const mapa = new Map<string, string>()
+    for (const c of todasContasSistema) mapa.set(c.numeroConta, c.usuarioNome)
     for (const c of contas) mapa.set(c.numeroConta, c.usuarioNome)
-    for (const ext of contasExternasDiretorioMock) mapa.set(ext.numeroConta, ext.nome)
     return mapa
-  }, [contas])
+  }, [todasContasSistema, contas])
 
   // Datas disponíveis no histórico para atalhos rápidos de filtro por data
   const datasDisponiveis = useMemo(() => {
-    const unicas = Array.from(new Set(transacoes.map((t) => extrairDataISO(t.dataHora))))
+    const unicas = Array.from(
+      new Set([...todasDatasUsuario, ...transacoes.map((t) => extrairDataISO(t.dataHora))])
+    )
     return unicas.sort((a, b) => b.localeCompare(a))
-  }, [transacoes])
+  }, [todasDatasUsuario, transacoes])
 
   // Classifica a transação em relação à conta selecionada (ou às contas do usuário)
   function classificarMovimento(t: Transacao): "ENTRADA" | "SAIDA" | "ENTRE_CONTAS" {
@@ -433,12 +483,6 @@ export function ExtratoManager() {
                               {" · "}
                               {formatDataHora(t.dataHora)}
                             </p>
-
-                            {t.descricao && (
-                              <p className="mt-0.5 truncate text-xs italic text-muted-foreground">
-                                “{t.descricao}”
-                              </p>
-                            )}
                           </div>
                         </div>
 

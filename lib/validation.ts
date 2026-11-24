@@ -24,4 +24,10 @@ export function maskTelefone(v: string) {
   return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`
 }
 
-export const isValidNumeroConta = (v: string) => /^[0-9A-Za-z-]{3,20}$/.test(v.trim())
+export function maskNumeroConta(v: string) {
+  const d = onlyDigits(v).slice(0, 6)
+  if (d.length <= 5) return d
+  return `${d.slice(0, 5)}-${d.slice(5)}`
+}
+
+export const isValidNumeroConta = (v: string) => /^\d{5}-\d$/.test(v.trim())

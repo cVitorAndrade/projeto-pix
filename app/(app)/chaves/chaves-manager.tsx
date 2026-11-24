@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   Building2,
   CheckCircle2,
@@ -32,14 +32,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { ChaveFormDialog, type FormChaveEstado } from "./chave-form"
-import { contasUsuarioMock, usuarioMock } from "@/lib/mock-data"
+import { usuarioMock } from "@/lib/mock-data"
 import {
-  CHAVES_EXTERNAS,
   LIMITE_CHAVES,
   formatChave,
   tipoInfo,
   type TipoChave,
 } from "@/lib/chaves"
+import { apiChaves, apiContas, ErroApi, sincronizarSessaoComApi } from "@/lib/api"
 import type { ChavePix, Conta } from "@/lib/types"
 
 const icones: Record<string, LucideIcon> = {
@@ -56,26 +56,47 @@ type DialogState =
   | { tipo: "remover"; chave: ChavePix }
   | null
 
-const delay = (ms = 700) => new Promise((r) => setTimeout(r, ms))
-
 export function ChavesManager() {
-  // TODO: carregar via GET /contas?usuarioId={id} (cada conta traz suas chaves)
-  const [contas, setContas] = useState<Conta[]>(contasUsuarioMock)
-  const [numero, setNumero] = useState(contas[0].numeroConta)
+  const [cpfTitular, setCpfTitular] = useState(usuarioMock.cpf)
+  const [contas, setContas] = useState<Conta[]>([])
+  const [numero, setNumero] = useState("")
   const [dialog, setDialog] = useState<DialogState>(null)
   const [aviso, setAviso] = useState<string | null>(null)
+  const [erroApi, setErroApi] = useState<string | null>(null)
   const [copiada, setCopiada] = useState<string | null>(null)
 
+  useEffect(() => {
+    let ativo = true
+    ;(async () => {
+      try {
+        const u = await sincronizarSessaoComApi()
+        if (!ativo) return
+        setCpfTitular(u.cpf)
+        const lista = await apiContas.listar(u.id)
+        if (ativo) {
+          setContas(lista)
+          setNumero((atual) =>
+            lista.some((c) => c.numeroConta === atual) ? atual : (lista[0]?.numeroConta ?? "")
+          )
+        }
+      } catch {
+        /* mantém fallback */
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [])
+
   const conta = contas.find((c) => c.numeroConta === numero) ?? contas[0]
-  const chaves = conta.chavesPix
+  const chaves = conta?.chavesPix ?? []
   const suspensas = chaves.filter((c) => c.suspensa)
   const limiteAtingido = chaves.length >= LIMITE_CHAVES
-  const podeCriar = !conta.bloqueada && !limiteAtingido
+  const podeCriar = !!conta && !conta.bloqueada && !limiteAtingido
 
-  const tomadas = new Set<string>([
-    ...contas.flatMap((c) => c.chavesPix.map((k) => k.valor)),
-    ...CHAVES_EXTERNAS,
-  ])
+  const tomadas = new Set<string>(
+    contas.flatMap((c) => c.chavesPix.map((k) => k.valor))
+  )
 
   const fechar = () => setDialog(null)
 
@@ -95,20 +116,35 @@ export function ChavesManager() {
     }
   }
 
+  if (!conta) {
+    return (
+      <section className="flex flex-col items-center gap-3 rounded-xl border border-dashed bg-muted/30 px-6 py-16 text-center">
+        <KeyRound className="size-10 text-muted-foreground" />
+        <h2 className="text-lg font-semibold">Nenhuma conta bancária encontrada</h2>
+        <p className="max-w-sm text-sm text-muted-foreground">
+          Crie uma conta bancária em Minhas Contas antes de associar chaves PIX.
+        </p>
+      </section>
+    )
+  }
+
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">Chaves PIX</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Cadastre as chaves que identificam sua conta para receber transferências.
+            Cadastre as chaves que identificam sua conta na API para receber transferências.
           </p>
         </div>
         <Button
           id="chave-nova"
           size="lg"
           disabled={!podeCriar}
-          onClick={() => setDialog({ tipo: "form", estado: { modo: "criar" } })}
+          onClick={() => {
+            setErroApi(null)
+            setDialog({ tipo: "form", estado: { modo: "criar" } })
+          }}
         >
           <Plus className="size-4" /> Nova chave
         </Button>
@@ -128,6 +164,7 @@ export function ChavesManager() {
             onChange={(e) => {
               setNumero(e.target.value)
               setAviso(null)
+              setErroApi(null)
             }}
             className="h-9 rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
           >
@@ -186,6 +223,14 @@ export function ChavesManager() {
           className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-400"
         >
           <CheckCircle2 className="size-4 shrink-0" /> {aviso}
+        </p>
+      )}
+      {erroApi && (
+        <p
+          role="alert"
+          className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <TriangleAlert className="size-4 shrink-0" /> {erroApi}
         </p>
       )}
 
@@ -298,21 +343,27 @@ export function ChavesManager() {
       <ChaveFormDialog
         estado={dialog?.tipo === "form" ? dialog.estado : null}
         conta={conta}
-        cpfTitular={usuarioMock.cpf}
+        cpfTitular={cpfTitular}
         tomadas={tomadas}
         onClose={fechar}
         onSalvar={async (estado, tipo, valor) => {
-          await delay()
+          setErroApi(null)
           if (estado.modo === "alterar") {
-            // TODO: PUT /chaves/{valorAtual} com { novoValor }. 409 CHAVE_JA_CADASTRADA
+            const resp = await apiChaves.alterar(estado.chave.valor, valor)
             atualizarChaves((l) =>
-              l.map((k) => (k.valor === estado.chave.valor ? { ...k, valor } : k))
+              l.map((k) =>
+                k.valor === estado.chave.valor
+                  ? { valor: resp.valor, tipo: resp.tipo, suspensa: resp.suspensa }
+                  : k
+              )
             )
-            setAviso("Chave PIX alterada com sucesso.")
+            setAviso("Chave PIX alterada na API com sucesso.")
           } else {
-            // TODO: POST /contas/{numero}/chaves com { tipo, valor }
-            // Regras: 422 LIMITE_CHAVES_ATINGIDO / CONTA_BLOQUEADA / CHAVE_CPF_DIFERENTE_DO_TITULAR
-            atualizarChaves((l) => [...l, { valor, tipo, suspensa: false }])
+            const resp = await apiChaves.associar(conta.numeroConta, { tipo, valor })
+            atualizarChaves((l) => [
+              ...l,
+              { valor: resp.valor, tipo: resp.tipo, suspensa: resp.suspensa },
+            ])
             setAviso(`Chave ${tipoInfo[tipo].label.toLowerCase()} associada à conta ${conta.numeroConta}.`)
           }
           fechar()
@@ -332,11 +383,14 @@ export function ChavesManager() {
         onClose={fechar}
         onConfirmar={async () => {
           if (dialog?.tipo !== "desbloquear") return
-          // TODO: DELETE /chaves/{valor}/suspensao. 409 CHAVE_NAO_SUSPENSA
-          await delay()
           const alvo = dialog.chave.valor
-          atualizarChaves((l) => l.map((k) => (k.valor === alvo ? { ...k, suspensa: false } : k)))
-          setAviso("Chave desbloqueada.")
+          try {
+            await apiChaves.desbloquear(alvo)
+            atualizarChaves((l) => l.map((k) => (k.valor === alvo ? { ...k, suspensa: false } : k)))
+            setAviso("Chave desbloqueada na API.")
+          } catch (err) {
+            setErroApi(err instanceof ErroApi ? err.message : "Erro ao desbloquear chave.")
+          }
           fechar()
         }}
       />
@@ -355,11 +409,14 @@ export function ChavesManager() {
         onClose={fechar}
         onConfirmar={async () => {
           if (dialog?.tipo !== "remover") return
-          // TODO: DELETE /chaves/{valor} (204)
-          await delay()
           const alvo = dialog.chave.valor
-          atualizarChaves((l) => l.filter((k) => k.valor !== alvo))
-          setAviso("Chave removida.")
+          try {
+            await apiChaves.remover(alvo)
+            atualizarChaves((l) => l.filter((k) => k.valor !== alvo))
+            setAviso("Chave removida da API.")
+          } catch (err) {
+            setErroApi(err instanceof ErroApi ? err.message : "Erro ao remover chave.")
+          }
           fechar()
         }}
       />
@@ -387,7 +444,6 @@ function ConfirmDialog({
   onConfirmar: () => Promise<void>
 }) {
   const [carregando, setCarregando] = useState(false)
-  // preserva o texto durante a animação de fechamento
   const [texto, setTexto] = useState({ titulo, descricao })
   if (aberto && (texto.titulo !== titulo || texto.descricao !== descricao)) {
     setTexto({ titulo, descricao })

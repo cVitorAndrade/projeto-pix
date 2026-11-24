@@ -1,7 +1,7 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { CheckCircle2, Loader2, Trash2, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,14 +22,21 @@ import {
   isValidTelefone,
   maskCpf,
   maskTelefone,
-  onlyDigits,
 } from "@/lib/validation"
+import {
+  apiUsuarios,
+  ErroApi,
+  setUsuarioSessao,
+  sincronizarSessaoComApi,
+} from "@/lib/api"
 
 type Field = "nome" | "email" | "telefone"
 type Errors = Partial<Record<Field, string>>
 
 export function PerfilForm() {
   const router = useRouter()
+  const [userId, setUserId] = useState<number>(usuarioMock.id)
+  const [cpf, setCpf] = useState<string>(usuarioMock.cpf)
   const [saved, setSaved] = useState({
     nome: usuarioMock.nome,
     email: usuarioMock.email,
@@ -37,6 +44,7 @@ export function PerfilForm() {
   })
   const [values, setValues] = useState(saved)
   const [errors, setErrors] = useState<Errors>({})
+  const [apiError, setApiError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [success, setSuccess] = useState(false)
 
@@ -44,16 +52,41 @@ export function PerfilForm() {
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
+  useEffect(() => {
+    let ativo = true
+    sincronizarSessaoComApi()
+      .then((u) => {
+        if (!ativo) return
+        setUserId(u.id)
+        setCpf(u.cpf)
+        const dados = {
+          nome: u.nome,
+          email: u.email,
+          telefone: maskTelefone(u.telefone),
+        }
+        setSaved(dados)
+        setValues(dados)
+      })
+      .catch(() => {
+        /* mantém fallback */
+      })
+    return () => {
+      ativo = false
+    }
+  }, [])
+
   const dirty = (Object.keys(values) as Field[]).some((k) => values[k] !== saved[k])
 
   function set(field: Field, value: string) {
     setValues((v) => ({ ...v, [field]: value }))
     setSuccess(false)
+    setApiError(null)
     if (errors[field]) setErrors((e) => ({ ...e, [field]: undefined }))
   }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault()
+    setApiError(null)
     const next: Errors = {}
     if (!values.nome.trim()) next.nome = "Informe seu nome."
     if (!values.email.trim()) next.email = "Informe seu e-mail."
@@ -65,35 +98,69 @@ export function PerfilForm() {
     if (Object.keys(next).length) return
 
     setSaving(true)
-    void {
-      nome: values.nome.trim(),
-      email: values.email.trim(),
-      telefone: onlyDigits(values.telefone),
+    try {
+      const atualizado = await apiUsuarios.atualizar(userId, {
+        nome: values.nome,
+        email: values.email,
+        telefone: values.telefone,
+      })
+      setUsuarioSessao(atualizado)
+      const clean = {
+        nome: atualizado.nome,
+        email: atualizado.email,
+        telefone: maskTelefone(atualizado.telefone),
+      }
+      setValues(clean)
+      setSaved(clean)
+      setSuccess(true)
+    } catch (err) {
+      setApiError(
+        err instanceof ErroApi ? err.message : "Erro ao salvar dados na API."
+      )
+    } finally {
+      setSaving(false)
     }
-    await new Promise((r) => setTimeout(r, 800))
-    setSaving(false)
-    const clean = { ...values, nome: values.nome.trim(), email: values.email.trim() }
-    setValues(clean)
-    setSaved(clean)
-    setSuccess(true)
   }
 
   async function handleDelete() {
     setDeleting(true)
     setDeleteError(null)
-    await new Promise((r) => setTimeout(r, 800))
-    setDeleting(false)
-    setDialogOpen(false)
-    router.push("/login")
+    try {
+      await apiUsuarios.remover(userId)
+      setDialogOpen(false)
+      router.push("/login")
+    } catch (err) {
+      setDeleteError(
+        err instanceof ErroApi
+          ? err.message
+          : "Não foi possível excluir o usuário."
+      )
+    } finally {
+      setDeleting(false)
+    }
   }
 
   return (
     <>
       <section className="rounded-xl border bg-card p-6 text-card-foreground shadow-xs sm:p-8">
-        <h2 className="text-lg font-semibold">Dados pessoais</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold">Dados pessoais</h2>
+          <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono text-xs text-muted-foreground">
+            ID #{userId}
+          </span>
+        </div>
         <p className="mb-6 mt-1 text-sm text-muted-foreground">
-          Atualize seu nome, e-mail e telefone. O CPF não pode ser alterado.
+          Atualize seu nome, e-mail e telefone (`PUT /usuarios/{userId}`). O CPF não pode ser alterado.
         </p>
+
+        {apiError && (
+          <p
+            role="alert"
+            className="mb-4 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive"
+          >
+            <TriangleAlert className="size-4 shrink-0" /> {apiError}
+          </p>
+        )}
 
         <form onSubmit={handleSave} noValidate className="flex flex-col gap-5">
           <div className="flex flex-col gap-2">
@@ -111,7 +178,7 @@ export function PerfilForm() {
 
           <div className="flex flex-col gap-2">
             <Label htmlFor="cpf">CPF</Label>
-            <Input id="cpf" value={maskCpf(usuarioMock.cpf)} disabled readOnly />
+            <Input id="cpf" value={maskCpf(cpf)} disabled readOnly />
           </div>
 
           <div className="grid gap-5 sm:grid-cols-2">
@@ -150,7 +217,7 @@ export function PerfilForm() {
           <div className="flex items-center justify-end gap-4">
             {success && (
               <p role="status" className="mr-auto flex items-center gap-2 text-sm text-emerald-600">
-                <CheckCircle2 className="size-4" /> Dados atualizados com sucesso.
+                <CheckCircle2 className="size-4" /> Dados atualizados na API com sucesso.
               </p>
             )}
             <Button id="perfil-save" type="submit" size="lg" disabled={saving || !dirty}>
@@ -165,8 +232,8 @@ export function PerfilForm() {
           <TriangleAlert className="size-5" /> Zona de perigo
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Excluir seu usuário é uma ação permanente e não pode ser desfeita. Se você
-          possuir contas bancárias, elas precisam ser removidas antes.
+          Excluir seu usuário (`DELETE /usuarios/{userId}`) é uma ação permanente e não pode ser desfeita. Se você
+          possuir contas bancárias, a API bloqueará a exclusão até que elas sejam removidas.
         </p>
         <Button
           id="perfil-delete"

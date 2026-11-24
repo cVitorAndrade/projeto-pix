@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation"
 import {
   BarChart3,
   Bell,
-  CalendarClock,
   House,
   KeyRound,
   Landmark,
@@ -16,7 +15,6 @@ import {
   Send,
   Shield,
   UserRound,
-  Users,
 } from "lucide-react"
 import {
   Sidebar,
@@ -27,14 +25,13 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
   SidebarSeparator,
   useSidebar,
 } from "@/components/ui/sidebar"
-import { usuarioMock } from "@/lib/mock-data"
+import { limparUsuarioSessao, useUsuarioAtivo } from "@/lib/api"
 
 const gruposNavegacao = [
   {
@@ -49,9 +46,7 @@ const gruposNavegacao = [
     titulo: "Operações PIX",
     itens: [
       { href: "/transferir", label: "Transferir PIX", icon: Send },
-      { href: "/agendamentos", label: "PIX Agendados", icon: CalendarClock, badge: "3" },
       { href: "/receber", label: "Receber PIX", icon: QrCode },
-      { href: "/contatos", label: "Contatos", icon: Users },
     ],
   },
   {
@@ -60,7 +55,7 @@ const gruposNavegacao = [
       { href: "/chaves", label: "Chaves PIX", icon: KeyRound },
       { href: "/contas", label: "Minhas Contas", icon: Landmark },
       { href: "/seguranca", label: "Segurança e Limites", icon: Shield },
-      { href: "/notificacoes", label: "Notificações", icon: Bell, badge: "3" },
+      { href: "/notificacoes", label: "Notificações", icon: Bell },
       { href: "/perfil", label: "Meu Perfil", icon: UserRound },
     ],
   },
@@ -76,7 +71,7 @@ function SidebarGruposLista({ pathname }: { pathname: string | null }) {
           <SidebarGroupLabel>{grupo.titulo}</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {grupo.itens.map(({ href, label, icon: Icon, badge }) => {
+              {grupo.itens.map(({ href, label, icon: Icon }) => {
                 const ativo =
                   pathname === href ||
                   (href === "/extrato" && Boolean(pathname?.startsWith("/transacoes")))
@@ -96,7 +91,6 @@ function SidebarGruposLista({ pathname }: { pathname: string | null }) {
                       <Icon />
                       <span>{label}</span>
                     </SidebarMenuButton>
-                    {badge && <SidebarMenuBadge>{badge}</SidebarMenuBadge>}
                   </SidebarMenuItem>
                 )
               })}
@@ -115,6 +109,8 @@ function SidebarGruposAtivos() {
 
 export function AppSidebar() {
   const { setOpenMobile } = useSidebar()
+  const usuario = useUsuarioAtivo()
+  const inicial = usuario.nome?.trim()?.[0]?.toUpperCase() || "U"
 
   return (
     <Sidebar collapsible="icon">
@@ -150,16 +146,16 @@ export function AppSidebar() {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
-              tooltip="Meu Perfil"
+              tooltip={`${usuario.nome} (${usuario.email})`}
               render={<Link href="/perfil" onClick={() => setOpenMobile(false)} />}
             >
               <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
-                {usuarioMock.nome[0]}
+                {inicial}
               </span>
               <div className="grid flex-1 text-left text-xs leading-tight">
-                <span className="truncate font-medium">{usuarioMock.nome}</span>
+                <span className="truncate font-medium">{usuario.nome}</span>
                 <span className="truncate text-[11px] text-muted-foreground">
-                  {usuarioMock.email}
+                  {usuario.email}
                 </span>
               </div>
             </SidebarMenuButton>
@@ -168,7 +164,15 @@ export function AppSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton
               tooltip="Sair da conta"
-              render={<Link href="/login" onClick={() => setOpenMobile(false)} />}
+              render={
+                <Link
+                  href="/login"
+                  onClick={() => {
+                    limparUsuarioSessao()
+                    setOpenMobile(false)
+                  }}
+                />
+              }
               className="text-muted-foreground hover:text-destructive"
             >
               <LogOut />

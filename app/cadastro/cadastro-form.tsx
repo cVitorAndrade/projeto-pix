@@ -1,8 +1,9 @@
 "use client"
 
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useState } from "react"
-import { CheckCircle2, Loader2 } from "lucide-react"
+import { Loader2, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -12,14 +13,15 @@ import {
   isValidTelefone,
   maskCpf,
   maskTelefone,
-  onlyDigits,
 } from "@/lib/validation"
 import { PasswordInput } from "@/components/password-input"
+import { apiUsuarios, ErroApi, setUsuarioSessao } from "@/lib/api"
 
 type Field = "nome" | "cpf" | "email" | "telefone" | "senha" | "confirmarSenha"
 type Errors = Partial<Record<Field, string>>
 
 export function CadastroForm() {
+  const router = useRouter()
   const [values, setValues] = useState<Record<Field, string>>({
     nome: "",
     cpf: "",
@@ -29,16 +31,18 @@ export function CadastroForm() {
     confirmarSenha: "",
   })
   const [errors, setErrors] = useState<Errors>({})
+  const [apiError, setApiError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const [done, setDone] = useState(false)
 
   function set(field: Field, value: string) {
     setValues((v) => ({ ...v, [field]: value }))
+    setApiError(null)
     if (errors[field]) setErrors((e) => ({ ...e, [field]: undefined }))
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    setApiError(null)
     const next: Errors = {}
     if (!values.nome.trim()) next.nome = "Informe seu nome."
     if (!values.cpf.trim()) next.cpf = "Informe seu CPF."
@@ -55,35 +59,31 @@ export function CadastroForm() {
     if (Object.keys(next).length) return
 
     setLoading(true)
-    void {
-      nome: values.nome.trim(),
-      cpf: onlyDigits(values.cpf),
-      email: values.email.trim(),
-      telefone: onlyDigits(values.telefone),
+    try {
+      const criado = await apiUsuarios.criar({
+        nome: values.nome,
+        cpf: values.cpf,
+        email: values.email,
+        telefone: values.telefone,
+        senha: values.senha,
+      })
+      // Faz login automaticamente com o usuário recém-cadastrado e vai direto para o painel
+      setUsuarioSessao(criado)
+      router.push("/dashboard")
+    } catch (err) {
+      if (err instanceof ErroApi) {
+        if (err.codigo === "CPF_JA_CADASTRADO") {
+          setErrors((e) => ({ ...e, cpf: err.message }))
+        } else if (err.codigo === "EMAIL_JA_CADASTRADO") {
+          setErrors((e) => ({ ...e, email: err.message }))
+        } else {
+          setApiError(err.message)
+        }
+      } else {
+        setApiError("Não foi possível conectar à API PIX (verifique se está rodando na porta 7070).")
+      }
+      setLoading(false)
     }
-    await new Promise((r) => setTimeout(r, 800))
-    setLoading(false)
-    setDone(true)
-  }
-
-  if (done) {
-    return (
-      <div className="flex flex-col items-center gap-4 text-center">
-        <CheckCircle2 className="size-12 text-emerald-600" />
-        <h2 className="text-lg font-semibold">Cadastro realizado!</h2>
-        <p className="text-sm text-muted-foreground">
-          Sua conta foi criada. Agora você já pode entrar.
-        </p>
-        <Button
-          render={<Link href="/login" />}
-          nativeButton={false}
-          size="lg"
-          className="w-full"
-        >
-          Ir para o login
-        </Button>
-      </div>
-    )
   }
 
   const fields: {
@@ -95,7 +95,7 @@ export function CadastroForm() {
     inputMode?: "numeric" | "tel" | "email"
     format?: (v: string) => string
   }[] = [
-    { name: "nome", label: "Nome completo", placeholder: "Maria da Silva", autoComplete: "name" },
+    { name: "nome", label: "Nome completo", placeholder: "Seu nome completo", autoComplete: "name" },
     {
       name: "cpf",
       label: "CPF",
@@ -125,6 +125,15 @@ export function CadastroForm() {
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
+      {apiError && (
+        <p
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+        >
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" /> {apiError}
+        </p>
+      )}
+
       {fields.map((f) => (
         <div key={f.name} className="flex flex-col gap-1.5">
           <Label htmlFor={f.name}>{f.label}</Label>
@@ -179,7 +188,7 @@ export function CadastroForm() {
         disabled={loading}
         className="mt-1 w-full"
       >
-        {loading ? <Loader2 className="size-4 animate-spin" /> : "Criar conta"}
+        {loading ? <Loader2 className="size-4 animate-spin" /> : "Criar conta e entrar"}
       </Button>
 
       <p className="text-center text-sm text-muted-foreground">

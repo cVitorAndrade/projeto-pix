@@ -39,8 +39,8 @@ export function gerarAlertas(conta: Conta, transacoes: Transacao[]): Alerta[] {
       id: "transacoes-pendentes",
       nivel: "info",
       titulo: `${pendentes.length} transação${pendentes.length > 1 ? "ões" : ""} pendente${pendentes.length > 1 ? "s" : ""}`,
-      descricao: "Aguardando processamento. Transações pendentes e agendamentos podem ser gerenciados ou cancelados.",
-      href: "/agendamentos",
+      descricao: "Aguardando processamento. Você pode acompanhar no extrato.",
+      href: "/extrato",
     })
   }
 

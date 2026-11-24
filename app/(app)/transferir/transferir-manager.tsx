@@ -1,77 +1,55 @@
 "use client"
 
 import Link from "next/link"
-import { useState } from "react"
+import { usePathname } from "next/navigation"
+import { useEffect, useState } from "react"
 import {
   ArrowLeft,
   ArrowRight,
-  Building2,
-  CalendarClock,
   Check,
   CheckCircle2,
   Copy,
-  FileText,
   KeyRound,
   Landmark,
   Loader2,
-  LocateFixed,
   Lock,
-  Mail,
-  MapPin,
-  Phone,
   Printer,
+  QrCode,
   RotateCcw,
   Send,
   ShieldCheck,
-  Shuffle,
   Sparkles,
   TriangleAlert,
-  UserCheck,
-  UserPlus,
-  Users,
   Wallet,
   XCircle,
   Zap,
-  type LucideIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useCopiar } from "@/hooks/use-copiar"
+import { extrairDadosBrCode } from "@/lib/brcode"
+import { LIMITE_POR_PIX } from "@/lib/mock-data"
+import { formatBRL, formatDataHora } from "@/lib/format"
 import {
-  LIMITE_POR_PIX,
-  contasExternasDiretorioMock,
-  contasUsuarioMock,
-  contatosMock,
-  transacoesMock,
-  usuarioMock,
-} from "@/lib/mock-data"
-import { formatBRL, formatData, formatDataHora } from "@/lib/format"
-import {
-  TIPOS,
+  detectarENormalizarChave,
   formatChave,
-   maskCnpj,
   mascararEntrada,
-  normalizar,
   tipoInfo,
   type TipoChave,
 } from "@/lib/chaves"
 import { parseValor } from "@/lib/money"
-import { maskCpf } from "@/lib/validation"
-import type { Conta, Contato, Transacao } from "@/lib/types"
+import {
+  apiChaves,
+  apiContas,
+  apiPix,
+  ErroApi,
+  sincronizarSessaoComApi,
+  useUsuarioAtivo,
+} from "@/lib/api"
+import type { Conta, Transacao } from "@/lib/types"
 
-const delay = (ms = 750) => new Promise((r) => setTimeout(r, ms))
-
-const inputClass = ""
 const cardClass = "rounded-xl border bg-card p-6 text-card-foreground shadow-xs sm:p-8"
-
-const iconesChave: Record<string, LucideIcon> = {
-  CPF: FileText,
-  CNPJ: Building2,
-  EMAIL: Mail,
-  TELEFONE: Phone,
-  ALEATORIA: Shuffle,
-}
 
 type Etapa = 1 | 2 | 3 | 4
 
@@ -82,98 +60,77 @@ export type DestinoResolvido = {
   numeroConta: string
   contaBloqueada: boolean
   titularNome: string
-  titularDocumento: string
   usuarioId: number
 }
 
-const CIDADES_SUGERIDAS = [
-  "Quixadá, CE (-4.9716, -39.0153)",
-  "Fortaleza, CE (-3.7172, -38.5433)",
-  "Sobral, CE (-3.6861, -40.3497)",
-  "Juazeiro do Norte, CE (-7.2131, -39.3153)",
-]
-
 const VALORES_RAPIDOS = [20, 50, 100, 500]
-const DATA_MINIMA_AGENDAMENTO = "2026-11-18"
-
-function agoraLocalISO() {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
 
 export function TransferirManager() {
-  // TODO: carregar via GET /contas?usuarioId={id} e ContatoService.listarContatos
-  const [contas, setContas] = useState<Conta[]>(contasUsuarioMock)
-  const [contatos, setContatos] = useState<Contato[]>(contatosMock)
-  const [historico, setHistorico] = useState<Transacao[]>(transacoesMock)
+  const pathname = usePathname()
+  if (pathname !== "/transferir") return null
+  return <TransferirFlow />
+}
+
+function TransferirFlow() {
+  const usuarioAtivo = useUsuarioAtivo()
+  const [contas, setContas] = useState<Conta[]>([])
+  const [carregandoContas, setCarregandoContas] = useState(true)
 
   const [etapa, setEtapa] = useState<Etapa>(1)
-  const [numeroOrigem, setNumeroOrigem] = useState(contas[0].numeroConta)
+  const [numeroOrigem, setNumeroOrigem] = useState("")
 
-  // Etapa 1: Destino (digitar chave ou escolher contato)
-  const [modoDestino, setModoDestino] = useState<"chave" | "contato">("contato")
-  const [tipoChave, setTipoChave] = useState<TipoChave>("EMAIL")
+  // Etapa 1: Destino (digitar chave PIX ou colar código PIX Copia e Cola)
   const [chaveDigitada, setChaveDigitada] = useState("")
   const [validandoChave, setValidandoChave] = useState(false)
   const [erroDestino, setErroDestino] = useState<string | null>(null)
   const [destino, setDestino] = useState<DestinoResolvido | null>(null)
-  const [avisoContato, setAvisoContato] = useState<string | null>(null)
+  const [avisoBrCode, setAvisoBrCode] = useState<string | null>(null)
 
-  // Etapa 2: Valor, Agendamento (31) e Localização (30)
+  const brCodeDetectado = extrairDadosBrCode(chaveDigitada)
+  const deteccaoChave = detectarENormalizarChave(
+    brCodeDetectado ? brCodeDetectado.chave : chaveDigitada
+  )
+
+  // Etapa 2: Valor
   const [valorTxt, setValorTxt] = useState("")
-  const [modalidade, setModalidade] = useState<"agora" | "agendar">("agora")
-  const [dataAgendamento, setDataAgendamento] = useState(DATA_MINIMA_AGENDAMENTO)
-  const [descricao, setDescricao] = useState("")
-  const [localizacao, setLocalizacao] = useState(CIDADES_SUGERIDAS[0])
-  const [capturandoGeo, setCapturandoGeo] = useState(false)
   const [erroValor, setErroValor] = useState<string | null>(null)
 
   // Etapa 3 & 4: Confirmação e Comprovante
   const [enviando, setEnviando] = useState(false)
   const [erroConfirmacao, setErroConfirmacao] = useState<string | null>(null)
   const [comprovante, setComprovante] = useState<Transacao | null>(null)
-  const [cancelandoAgendamento, setCancelandoAgendamento] = useState(false)
+
+  useEffect(() => {
+    let ativo = true
+    ;(async () => {
+      try {
+        const u = await sincronizarSessaoComApi()
+        if (!ativo) return
+        const listaContas = await apiContas.listar(u.id)
+        if (ativo) {
+          setContas(listaContas)
+          setNumeroOrigem((atual) =>
+            listaContas.some((c) => c.numeroConta === atual)
+              ? atual
+              : (listaContas[0]?.numeroConta ?? "")
+          )
+        }
+      } catch {
+        /* mantém vazio */
+      } finally {
+        if (ativo) setCarregandoContas(false)
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [])
 
   const contaOrigem = contas.find((c) => c.numeroConta === numeroOrigem) ?? contas[0]
 
-  // Diretório completo de chaves (contas do próprio usuário + contas externas do sistema)
-  function buscarNoDiretorio(valorNormalizado: string): DestinoResolvido | null {
-    for (const c of contas) {
-      const k = c.chavesPix.find((ch) => ch.valor.toLowerCase() === valorNormalizado.toLowerCase())
-      if (k) {
-        return {
-          chave: k.valor,
-          tipo: k.tipo as TipoChave,
-          suspensa: k.suspensa,
-          numeroConta: c.numeroConta,
-          contaBloqueada: c.bloqueada,
-          titularNome: c.usuarioNome,
-          titularDocumento: usuarioMock.cpf,
-          usuarioId: c.usuarioId,
-        }
-      }
-    }
-    for (const ext of contasExternasDiretorioMock) {
-      const k = ext.chavesPix.find((ch) => ch.valor.toLowerCase() === valorNormalizado.toLowerCase())
-      if (k) {
-        return {
-          chave: k.valor,
-          tipo: k.tipo as TipoChave,
-          suspensa: k.suspensa,
-          numeroConta: ext.numeroConta,
-          contaBloqueada: !!ext.contaBloqueada,
-          titularNome: ext.nome,
-          titularDocumento: ext.cpf,
-          usuarioId: ext.usuarioId,
-        }
-      }
-    }
-    return null
-  }
-
-  // Regras do DICT / TransacaoController para validar se o destino pode receber
+  // Regras do TransacaoController para validar se o destino pode receber
   function conferirRegrasDestino(alvo: DestinoResolvido, origem = contaOrigem): string | null {
+    if (!origem) return null
     if (alvo.suspensa) {
       return "A chave PIX de destino está suspensa e não pode receber transferências (CHAVE_DESTINO_SUSPENSA)."
     }
@@ -186,101 +143,67 @@ export function TransferirManager() {
     return null
   }
 
-  // Funcionalidade 10: Validar Chave PIX (CPF, CNPJ, Email, Telefone ou Aleatória)
+  // Consultar e Validar Chave PIX ou código PIX Copia e Cola na API (GET /chaves/{valor})
   async function handleValidarChave(e?: React.FormEvent) {
     e?.preventDefault()
     setErroDestino(null)
-    setAvisoContato(null)
+    setAvisoBrCode(null)
 
-    const resultado = normalizar(tipoChave, chaveDigitada)
-    if (!resultado.valida) {
+    if (!deteccaoChave.valida) {
       setDestino(null)
-      setErroDestino(resultado.motivo)
+      setErroDestino(deteccaoChave.motivo)
       return
+    }
+
+    if (brCodeDetectado) {
+      if (brCodeDetectado.valor) {
+        setValorTxt(brCodeDetectado.valor.toFixed(2).replace(".", ","))
+        setAvisoBrCode(
+          `PIX Copia e Cola identificado! Chave ${formatChave(deteccaoChave.tipo, deteccaoChave.valor)} e valor de ${formatBRL(brCodeDetectado.valor)} carregados automaticamente.`
+        )
+      } else {
+        setAvisoBrCode(
+          `PIX Copia e Cola identificado! Chave ${formatChave(deteccaoChave.tipo, deteccaoChave.valor)} extraída do código.`
+        )
+      }
     }
 
     setValidandoChave(true)
-    // TODO: POST /chaves/validar com { tipo, valor } e GET /chaves/{valor}
-    await delay(500)
-    setValidandoChave(false)
-
-    const encontrado = buscarNoDiretorio(resultado.valor)
-    if (!encontrado) {
+    try {
+      const det = await apiChaves.consultar(deteccaoChave.valor)
+      const contaDest = await apiContas.buscar(det.numeroConta)
+      const resolvidoApi: DestinoResolvido = {
+        chave: det.valor,
+        tipo: det.tipo as TipoChave,
+        suspensa: det.suspensa,
+        numeroConta: det.numeroConta,
+        contaBloqueada: contaDest.bloqueada,
+        titularNome: det.titular ?? contaDest.usuarioNome ?? `Conta ${det.numeroConta}`,
+        usuarioId: contaDest.usuarioId,
+      }
+      const impedimento = conferirRegrasDestino(resolvidoApi)
+      setDestino(resolvidoApi)
+      if (impedimento) setErroDestino(impedimento)
+    } catch (err) {
       setDestino(null)
-      setErroDestino("Chave PIX de destino não encontrada no diretório (CHAVE_DESTINO_NAO_ENCONTRADA).")
-      return
-    }
-
-    const impedimento = conferirRegrasDestino(encontrado)
-    setDestino(encontrado)
-    if (impedimento) {
-      setErroDestino(impedimento)
+      if (err instanceof ErroApi) {
+        setErroDestino(`${err.message} (${err.codigo})`)
+      } else {
+        setErroDestino("Chave PIX de destino não encontrada na API (CHAVE_DESTINO_NAO_ENCONTRADA).")
+      }
+    } finally {
+      setValidandoChave(false)
     }
   }
 
-  function handleSelecionarChaveContato(contato: Contato, valorChave: string) {
-    setErroDestino(null)
-    setAvisoContato(null)
-    const ch = contato.chavesPix.find((k) => k.valor === valorChave) ?? contato.chavesPix[0]
-    if (!ch) return
-
-    const resolvido: DestinoResolvido = {
-      chave: ch.valor,
-      tipo: ch.tipo as TipoChave,
-      suspensa: ch.suspensa,
-      numeroConta: contato.numeroConta,
-      contaBloqueada: !!contato.contaBloqueada,
-      titularNome: contato.nome,
-      titularDocumento: contato.cpf,
-      usuarioId: contato.usuarioId,
-    }
-    setDestino(resolvido)
-    setTipoChave(resolvido.tipo)
-    setChaveDigitada(mascararEntrada(resolvido.tipo, resolvido.chave))
-
-    const impedimento = conferirRegrasDestino(resolvido)
-    if (impedimento) setErroDestino(impedimento)
-  }
-
-  // Funcionalidade 26: Integrar chaves PIX com Contatos do Usuário (ContatoService.adicionarContato)
-  function handleSalvarNosContatos(alvo: DestinoResolvido) {
-    if (alvo.usuarioId === usuarioMock.id) {
-      setAvisoContato("Não é possível adicionar a si mesmo como contato.")
-      return
-    }
-    if (contatos.some((c) => c.usuarioId === alvo.usuarioId)) {
-      setAvisoContato("Este destinatário já está na sua lista de contatos.")
-      return
-    }
-    const existente = contasExternasDiretorioMock.find((c) => c.usuarioId === alvo.usuarioId)
-    const novoContato: Contato = existente ?? {
-      usuarioId: alvo.usuarioId,
-      nome: alvo.titularNome,
-      cpf: alvo.titularDocumento,
-      email: alvo.tipo === "EMAIL" ? alvo.chave : "",
-      telefone: alvo.tipo === "TELEFONE" ? alvo.chave : "",
-      numeroConta: alvo.numeroConta,
-      contaBloqueada: alvo.contaBloqueada,
-      chavesPix: [{ valor: alvo.chave, tipo: alvo.tipo, suspensa: alvo.suspensa }],
-    }
-    setContatos((lista) => [...lista, novoContato])
-    setAvisoContato(`${alvo.titularNome} foi adicionado aos seus contatos PIX.`)
-  }
-
-  function handleRemoverContato(usuarioId: number, nome: string) {
-    // TODO: ContatoService.removerContato(usuarioLogado, usuarioId)
-    setContatos((lista) => lista.filter((c) => c.usuarioId !== usuarioId))
-    setAvisoContato(`${nome} foi removido dos contatos.`)
-  }
-
-  // Avançar da Etapa 1 (Destino) para Etapa 2 (Valor e Agendamento)
+  // Avançar da Etapa 1 (Destino) para Etapa 2 (Valor)
   function avancarParaValor() {
     if (contaOrigem.bloqueada) {
       setErroDestino("A conta de origem selecionada está bloqueada (CONTA_ORIGEM_BLOQUEADA).")
       return
     }
     if (!destino) {
-      setErroDestino("Escolha um contato ou valide uma chave PIX de destino antes de continuar.")
+      setErroDestino("Digite e valide uma chave PIX de destino antes de continuar.")
       return
     }
     const impedimento = conferirRegrasDestino(destino)
@@ -292,30 +215,7 @@ export function TransferirManager() {
     setEtapa(2)
   }
 
-  // Funcionalidade 30: Registrar Localização de Transações PIX
-  function capturarGeolocalizacao() {
-    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
-      setLocalizacao("Quixadá, CE (-4.9716, -39.0153)")
-      return
-    }
-    setCapturandoGeo(true)
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = pos.coords.latitude.toFixed(4)
-        const lng = pos.coords.longitude.toFixed(4)
-        setLocalizacao(`Coordenadas GPS (${lat}, ${lng})`)
-        setCapturandoGeo(false)
-      },
-      () => {
-        // Fallback amigável caso permissão seja negada no navegador/sandbox
-        setLocalizacao("Quixadá, CE (-4.9716, -39.0153) · via rede")
-        setCapturandoGeo(false)
-      },
-      { timeout: 4000 }
-    )
-  }
-
-  // Avançar da Etapa 2 (Valor, Agendamento, Localização) para Etapa 3 (Confirmação)
+  // Avançar da Etapa 2 (Valor) para Etapa 3 (Confirmação)
   function avancarParaConfirmacao(e: React.FormEvent) {
     e.preventDefault()
     setErroValor(null)
@@ -333,23 +233,8 @@ export function TransferirManager() {
       setErroValor(`O limite por PIX é de ${formatBRL(LIMITE_POR_PIX)} (LIMITE_EXCEDIDO).`)
       return
     }
-    if (modalidade === "agora" && valor > contaOrigem.saldo) {
+    if (valor > contaOrigem.saldo) {
       setErroValor("Saldo insuficiente para esta transferência (SALDO_INSUFICIENTE).")
-      return
-    }
-    if (modalidade === "agendar") {
-      if (!dataAgendamento) {
-        setErroValor("Informe a data para o PIX agendado.")
-        return
-      }
-      const hoje = new Date().toISOString().slice(0, 10)
-      if (dataAgendamento <= hoje) {
-        setErroValor("O agendamento deve ser para uma data futura (a partir de amanhã).")
-        return
-      }
-    }
-    if (!localizacao.trim()) {
-      setErroValor("Registre a localização da transação por segurança.")
       return
     }
 
@@ -357,7 +242,7 @@ export function TransferirManager() {
     setEtapa(3)
   }
 
-  // Etapa 3 -> 4: Executar Transação PIX (8, 12, 30, 31)
+  // Etapa 3 -> 4: Executar Transação PIX na API (POST /pix/transferencias)
   async function confirmarTransferencia() {
     if (!destino) return
     const valor = parseValor(valorTxt)
@@ -365,63 +250,47 @@ export function TransferirManager() {
 
     setEnviando(true)
     setErroConfirmacao(null)
-    // TODO: POST /pix/transferencias com { contaOrigem, chaveDestino, valor, localizacao, agendadaPara }
-    await delay(900)
 
-    const novoId = Math.max(0, ...historico.map((t) => t.id)) + 1
-    const ehAgendado = modalidade === "agendar"
-
-    const novaTransacao: Transacao = {
-      id: novoId,
-      contaOrigem: contaOrigem.numeroConta,
-      contaDestino: destino.numeroConta,
-      valor,
-      status: ehAgendado ? "PENDENTE" : "CONCLUIDA",
-      dataHora: agoraLocalISO(),
-      chaveDestino: destino.chave,
-      tipoChave: destino.tipo,
-      destinatarioNome: destino.titularNome,
-      localizacao: localizacao.trim(),
-      agendadaPara: ehAgendado ? dataAgendamento : undefined,
-      descricao: descricao.trim() || undefined,
-    }
-
-    if (!ehAgendado) {
+    try {
+      const resp = await apiPix.transferir({
+        contaOrigem: contaOrigem.numeroConta,
+        chaveDestino: destino.chave,
+        valor,
+      })
+      const transacaoReal: Transacao = {
+        ...resp.transacao,
+        chaveDestino: destino.chave,
+        tipoChave: destino.tipo,
+        destinatarioNome: destino.titularNome,
+      }
       setContas((lista) =>
-        lista.map((c) => {
-          if (c.numeroConta === contaOrigem.numeroConta) {
-            return { ...c, saldo: Math.round((c.saldo - valor) * 100) / 100 }
-          }
-          if (c.numeroConta === destino.numeroConta) {
-            return { ...c, saldo: Math.round((c.saldo + valor) * 100) / 100 }
-          }
-          return c
-        })
+        lista.map((c) =>
+          c.numeroConta === contaOrigem.numeroConta
+            ? { ...c, saldo: resp.saldoOrigem }
+            : c.numeroConta === destino.numeroConta
+              ? { ...c, saldo: Math.round((c.saldo + valor) * 100) / 100 }
+              : c
+        )
       )
+      setComprovante(transacaoReal)
+      setEtapa(4)
+    } catch (err) {
+      if (err instanceof ErroApi) {
+        setErroConfirmacao(`${err.message} (${err.codigo})`)
+      } else {
+        setErroConfirmacao("Não foi possível concluir a transferência PIX na API.")
+      }
+    } finally {
+      setEnviando(false)
     }
-
-    setHistorico((lista) => [novaTransacao, ...lista])
-    setComprovante(novaTransacao)
-    setEnviando(false)
-    setEtapa(4)
-  }
-
-  async function cancelarPixAgendado() {
-    if (!comprovante || comprovante.status !== "PENDENTE") return
-    setCancelandoAgendamento(true)
-    // TODO: TransacaoService.cancelarTransacao(id)
-    await delay(600)
-    const atualizado: Transacao = { ...comprovante, status: "CANCELADA" }
-    setComprovante(atualizado)
-    setHistorico((lista) => lista.map((t) => (t.id === atualizado.id ? atualizado : t)))
-    setCancelandoAgendamento(false)
   }
 
   function novaTransferencia() {
     setEtapa(1)
+    setChaveDigitada("")
+    setDestino(null)
+    setAvisoBrCode(null)
     setValorTxt("")
-    setDescricao("")
-    setModalidade("agora")
     setErroDestino(null)
     setErroValor(null)
     setErroConfirmacao(null)
@@ -429,7 +298,29 @@ export function TransferirManager() {
   }
 
   const valorNumerico = parseValor(valorTxt) ?? 0
-  const jaEhContato = destino ? contatos.some((c) => c.usuarioId === destino.usuarioId) : false
+
+  if (carregandoContas) {
+    return (
+      <div className="flex items-center justify-center gap-2 rounded-xl border bg-card py-16 text-sm text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" /> Carregando suas contas da API...
+      </div>
+    )
+  }
+
+  if (!contaOrigem) {
+    return (
+      <section className={`${cardClass} flex flex-col items-center justify-center gap-3 py-16 text-center`}>
+        <Wallet className="size-10 text-muted-foreground" />
+        <h2 className="text-lg font-semibold">Você ainda não possui uma conta bancária</h2>
+        <p className="max-w-sm text-sm text-muted-foreground">
+          Crie uma conta em Minhas Contas e deposite saldo para realizar transferências PIX.
+        </p>
+        <Button render={<Link href="/contas" />} nativeButton={false}>
+          Ir para Minhas Contas
+        </Button>
+      </section>
+    )
+  }
 
   return (
     <>
@@ -437,7 +328,7 @@ export function TransferirManager() {
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">Transferir PIX</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Escolha um contato ou digite uma chave, defina o valor, envie na hora ou agende.
+            Informe e valide a chave PIX de destino, defina o valor e envie instantaneamente.
           </p>
         </div>
 
@@ -485,7 +376,7 @@ export function TransferirManager() {
                     <Lock className="size-3" /> Bloqueada
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-600 dark:text-emerald-400">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
                     Ativa
                   </span>
                 )}
@@ -518,267 +409,101 @@ export function TransferirManager() {
         </p>
       )}
 
-      {/* ETAPA 1: ESCOLHER DESTINO (Digitar chave ou escolher contato - Func. 10 e 26) */}
+      {/* ETAPA 1: DIGITAR E VALIDAR CHAVE PIX DE DESTINO */}
       {etapa === 1 && (
         <div className="grid gap-6 lg:grid-cols-[1.25fr_1fr]">
           <section aria-labelledby="destino-titulo" className={`${cardClass} flex flex-col gap-5`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 id="destino-titulo" className="flex items-center gap-2 text-lg font-semibold">
-                <KeyRound className="size-5 text-primary" /> 1. Para quem você quer transferir?
-              </h2>
+            <h2 id="destino-titulo" className="flex items-center gap-2 text-lg font-semibold">
+              <KeyRound className="size-5 text-primary" /> 1. Chave PIX ou PIX Copia e Cola
+            </h2>
 
-              <div
-                role="tablist"
-                aria-label="Modo de escolha do destinatário"
-                className="inline-flex rounded-xl border border-border bg-muted p-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  id="tab-contato"
-                  aria-selected={modoDestino === "contato"}
-                  onClick={() => setModoDestino("contato")}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                    modoDestino === "contato"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <Users className="size-3.5" /> Contatos ({contatos.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  id="tab-chave"
-                  aria-selected={modoDestino === "chave"}
-                  onClick={() => setModoDestino("chave")}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                    modoDestino === "chave"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <KeyRound className="size-3.5" /> Digitar chave
-                </button>
-              </div>
-            </div>
-
-            {modoDestino === "contato" ? (
-              <div className="flex flex-col gap-4">
-                <p className="text-sm text-muted-foreground">
-                  Selecione um contato salvo e escolha qual chave PIX dele usar, ou alterne para{" "}
+            <form onSubmit={handleValidarChave} noValidate className="flex flex-col gap-4">
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="chave-destino-input" className="text-foreground">
+                    Chave PIX ou código Copia e Cola
+                  </Label>
+                  {chaveDigitada.trim() && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+                      {brCodeDetectado ? (
+                        <>
+                          <QrCode className="size-3" /> PIX Copia e Cola ({tipoInfo[deteccaoChave.tipo].label})
+                        </>
+                      ) : (
+                        <>Tipo detectado: {tipoInfo[deteccaoChave.tipo].label}</>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <Input
+                    id="chave-destino-input"
+                    value={chaveDigitada}
+                    onChange={(e) => {
+                      setChaveDigitada(e.target.value)
+                      setErroDestino(null)
+                      setAvisoBrCode(null)
+                    }}
+                    placeholder="CPF, CNPJ, e-mail, telefone, chave aleatória ou código PIX Copia e Cola"
+                    autoComplete="off"
+                    aria-invalid={!!erroDestino}
+                    className={
+                      deteccaoChave.tipo === "ALEATORIA" || Boolean(brCodeDetectado)
+                        ? "font-mono text-xs"
+                        : ""
+                    }
+                  />
+                  <Button
+                    id="validar-chave-btn"
+                    type="submit"
+                    disabled={validandoChave}
+                    variant="outline"
+                    className="h-10 shrink-0 border-primary bg-primary/5 text-foreground hover:bg-muted"
+                  >
+                    {validandoChave ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : brCodeDetectado ? (
+                      "Ler código"
+                    ) : (
+                      "Validar chave"
+                    )}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Chaves iniciais de demonstração:{" "}
                   <button
                     type="button"
-                    onClick={() => setModoDestino("chave")}
-                    className="font-medium text-primary underline-offset-4 hover:underline"
+                    onClick={() => {
+                      setChaveDigitada("joao@email.com")
+                      setErroDestino(null)
+                      setAvisoBrCode(null)
+                    }}
+                    className="font-mono text-primary hover:underline"
                   >
-                    digitar outra chave
+                    joao@email.com
                   </button>
-                  .
+                  {" · "}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChaveDigitada(mascararEntrada("CPF", "98765432100"))
+                      setErroDestino(null)
+                      setAvisoBrCode(null)
+                    }}
+                    className="font-mono text-primary hover:underline"
+                  >
+                    987.654.321-00
+                  </button>
                 </p>
-
-                {contatos.length === 0 ? (
-                  <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-input py-10 text-center">
-                    <Users className="size-8 text-muted-foreground" />
-                    <p className="text-sm text-muted-foreground">Sua lista de contatos PIX está vazia.</p>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setModoDestino("chave")}
-                      className="mt-1  text-foreground"
-                    >
-                      Digitar uma chave PIX
-                    </Button>
-                  </div>
-                ) : (
-                  <ul className="flex flex-col gap-3">
-                    {contatos.map((c) => {
-                      const selecionado = destino?.numeroConta === c.numeroConta
-                      return (
-                        <li
-                          key={c.usuarioId}
-                          className={`rounded-xl border p-4 transition-colors ${
-                            selecionado
-                              ? "border-primary bg-primary/5"
-                              : "border-border bg-muted/40 hover:border-white/20"
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-medium text-foreground">{c.nome}</span>
-                                {c.apelido && (
-                                  <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-                                    {c.apelido}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="mt-0.5 text-xs text-muted-foreground">
-                                Conta {c.numeroConta} ·{" "}
-                                {c.cpf.length === 14 ? `CNPJ ${maskCnpj(c.cpf)}` : `CPF ${maskCpf(c.cpf)}`}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoverContato(c.usuarioId, c.nome)}
-                              className="text-xs text-muted-foreground hover:text-rose-600 dark:text-rose-600 dark:text-rose-400"
-                            >
-                              Remover
-                            </button>
-                          </div>
-
-                          <div className="mt-3 flex flex-wrap gap-2">
-                            {c.chavesPix.map((k) => {
-                              const Icon = iconesChave[k.tipo] ?? KeyRound
-                              const ativa = destino?.chave === k.valor
-                              return (
-                                <button
-                                  key={k.valor}
-                                  type="button"
-                                  onClick={() => handleSelecionarChaveContato(c, k.valor)}
-                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-all ${
-                                    ativa
-                                      ? "border-primary bg-primary/10 font-medium text-foreground shadow-sm"
-                                      : k.suspensa
-                                        ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                                        : "border-border bg-muted/50 text-foreground hover:bg-muted"
-                                  }`}
-                                >
-                                  <Icon className="size-3.5" />
-                                  <span>{tipoInfo[k.tipo as TipoChave]?.label ?? k.tipo}:</span>
-                                  <span className="font-mono">
-                                    {formatChave(k.tipo, k.valor).slice(0, 22)}
-                                  </span>
-                                  {k.suspensa && (
-                                    <span className="rounded bg-amber-500/20 px-1 text-[10px] text-amber-700 dark:text-amber-400">
-                                      suspensa
-                                    </span>
-                                  )}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                )}
               </div>
-            ) : (
-              <form onSubmit={handleValidarChave} noValidate className="flex flex-col gap-4">
-                <fieldset className="flex flex-col gap-2">
-                  <legend className="mb-1 text-xs font-medium text-muted-foreground">
-                    Tipo de chave PIX (Funcionalidade 10)
-                  </legend>
-                  <div role="radiogroup" aria-label="Tipo de chave PIX" className="flex flex-wrap gap-2">
-                    {TIPOS.map((t) => {
-                      const Icon = iconesChave[t] ?? KeyRound
-                      const ativo = tipoChave === t
-                      return (
-                        <button
-                          key={t}
-                          type="button"
-                          role="radio"
-                          aria-checked={ativo}
-                          onClick={() => {
-                            setTipoChave(t)
-                            setChaveDigitada("")
-                            setErroDestino(null)
-                          }}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                            ativo
-                              ? "border-primary bg-primary/10 text-foreground"
-                              : "border-input bg-muted/50 text-muted-foreground hover:bg-muted"
-                          }`}
-                        >
-                          <Icon className="size-3.5" />
-                          {tipoInfo[t].label}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </fieldset>
+            </form>
 
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="chave-destino-input" className="text-foreground">
-                    Chave de destino ({tipoInfo[tipoChave].label})
-                  </Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="chave-destino-input"
-                      value={chaveDigitada}
-                      onChange={(e) => {
-                        setChaveDigitada(mascararEntrada(tipoChave, e.target.value))
-                        setErroDestino(null)
-                      }}
-                      placeholder={
-                        tipoChave === "ALEATORIA"
-                          ? "00000000-0000-0000-0000-000000000000"
-                          : tipoInfo[tipoChave].placeholder
-                      }
-                      autoComplete="off"
-                      aria-invalid={!!erroDestino}
-                      className={`${inputClass} ${tipoChave === "ALEATORIA" ? "font-mono text-xs" : ""}`}
-                    />
-                    <Button
-                      id="validar-chave-btn"
-                      type="submit"
-                      disabled={validandoChave}
-                      variant="outline"
-                      className="h-10 shrink-0 border-primary bg-primary/5 text-foreground hover:bg-muted"
-                    >
-                      {validandoChave ? <Loader2 className="size-4 animate-spin" /> : "Validar chave"}
-                    </Button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Exemplos cadastrados no sistema:{" "}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTipoChave("EMAIL")
-                        setChaveDigitada("pedro@email.com")
-                        setErroDestino(null)
-                      }}
-                      className="font-mono text-primary hover:underline"
-                    >
-                      pedro@email.com
-                    </button>
-                    {" · "}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTipoChave("CPF")
-                        setChaveDigitada(mascararEntrada("CPF", "98765432100"))
-                        setErroDestino(null)
-                      }}
-                      className="font-mono text-primary hover:underline"
-                    >
-                      987.654.321-00
-                    </button>
-                    {" · "}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTipoChave("TELEFONE")
-                        setChaveDigitada(mascararEntrada("TELEFONE", "85988888888"))
-                        setErroDestino(null)
-                      }}
-                      className="font-mono text-primary hover:underline"
-                    >
-                      (85) 98888-8888 (sua 2ª conta)
-                    </button>
-                  </p>
-                </div>
-              </form>
-            )}
-
-            {avisoContato && (
+            {avisoBrCode && (
               <p
                 role="status"
-                className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-600 dark:text-emerald-400"
+                className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-400"
               >
-                <CheckCircle2 className="size-4 shrink-0" /> {avisoContato}
+                <QrCode className="mt-0.5 size-4 shrink-0" /> {avisoBrCode}
               </p>
             )}
 
@@ -793,7 +518,7 @@ export function TransferirManager() {
             )}
           </section>
 
-          {/* Painel lateral: Resumo do Destinatário selecionado + Botão Continuar */}
+          {/* Painel lateral: Resumo do Destinatário validado + Botão Continuar */}
           <section aria-labelledby="resumo-destino-titulo" className={`${cardClass} flex flex-col justify-between gap-6`}>
             <div className="flex flex-col gap-4">
               <h2 id="resumo-destino-titulo" className="flex items-center gap-2 text-lg font-semibold">
@@ -804,7 +529,7 @@ export function TransferirManager() {
                 <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-input py-12 text-center">
                   <KeyRound className="size-9 text-slate-500" />
                   <p className="max-w-xs text-sm text-muted-foreground">
-                    Selecione um contato ao lado ou digite e valide uma chave PIX para conferir os dados do recebedor.
+                    Digite e valide uma chave PIX ao lado para consultar os dados da conta recebedora na API.
                   </p>
                 </div>
               ) : (
@@ -813,18 +538,13 @@ export function TransferirManager() {
                     <div>
                       <p className="text-xs text-muted-foreground">Recebedor</p>
                       <p className="text-base font-semibold text-foreground">{destino.titularNome}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {destino.titularDocumento.length === 14
-                          ? `CNPJ ${maskCnpj(destino.titularDocumento)}`
-                          : `CPF ${maskCpf(destino.titularDocumento)}`}
-                      </p>
                     </div>
                     {destino.suspensa || destino.contaBloqueada ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2.5 py-1 text-xs font-medium text-destructive">
                         <XCircle className="size-3.5" /> Indisponível
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-600 dark:text-emerald-400">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
                         <CheckCircle2 className="size-3.5" /> Chave ativa
                       </span>
                     )}
@@ -848,27 +568,6 @@ export function TransferirManager() {
                       </dd>
                     </div>
                   </dl>
-
-                  {/* Funcionalidade 26: Integrar chave validada com Contatos */}
-                  {destino.usuarioId !== usuarioMock.id && (
-                    <div className="border-t border-border pt-3">
-                      {jaEhContato ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs text-primary">
-                          <UserCheck className="size-3.5" /> Salvo nos seus contatos PIX
-                        </span>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleSalvarNosContatos(destino)}
-                          className="h-8  text-xs text-foreground"
-                        >
-                          <UserPlus className="size-3.5" /> Salvar destinatário nos contatos
-                        </Button>
-                      )}
-                    </div>
-                  )}
                 </div>
               )}
             </div>
@@ -880,19 +579,29 @@ export function TransferirManager() {
               onClick={avancarParaValor}
               className="h-11 w-full bg-primary text-primary-foreground hover:bg-primary/90"
             >
-              Continuar para valor e data <ArrowRight className="size-4" />
+              Continuar para valor <ArrowRight className="size-4" />
             </Button>
           </section>
         </div>
       )}
 
-      {/* ETAPA 2: VALOR, AGENDAR OU ENVIAR AGORA E LOCALIZAÇÃO (Func. 8, 30, 31) */}
+      {/* ETAPA 2: VALOR DA TRANSFERÊNCIA */}
       {etapa === 2 && destino && (
-        <form onSubmit={avancarParaConfirmacao} noValidate className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
+        <form onSubmit={avancarParaConfirmacao} noValidate className="mx-auto flex w-full max-w-2xl flex-col gap-6">
           <section aria-labelledby="valor-titulo" className={`${cardClass} flex flex-col gap-5`}>
             <h2 id="valor-titulo" className="flex items-center gap-2 text-lg font-semibold">
-              <Send className="size-5 text-primary" /> 2. Valor e quando enviar
+              <Send className="size-5 text-primary" /> 2. Valor da transferência
             </h2>
+
+            <div className="rounded-xl border border-border bg-muted/40 p-4 text-xs">
+              <p className="font-medium text-foreground">Para: {destino.titularNome}</p>
+              <p className="mt-0.5 text-muted-foreground">
+                Conta {destino.numeroConta} · Chave {tipoInfo[destino.tipo]?.label}:{" "}
+                <span className="font-mono text-muted-foreground">
+                  {formatChave(destino.tipo, destino.chave)}
+                </span>
+              </p>
+            </div>
 
             <div className="flex flex-col gap-2">
               <Label htmlFor="valor-pix" className="text-foreground">
@@ -909,7 +618,7 @@ export function TransferirManager() {
                   setErroValor(null)
                 }}
                 aria-invalid={!!erroValor}
-                className={`${inputClass} h-12 text-lg font-semibold`}
+                className="h-12 text-lg font-semibold"
               />
 
               <div className="mt-1 flex flex-wrap gap-2">
@@ -946,94 +655,6 @@ export function TransferirManager() {
               )}
             </div>
 
-            {/* Funcionalidade 31: Realizar Pix Agendado vs Enviar Agora */}
-            <fieldset className="flex flex-col gap-2.5 border-t border-border pt-4">
-              <legend className="text-sm font-medium text-foreground">
-                Quando realizar o PIX? (Funcionalidades 12 e 31)
-              </legend>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  id="modo-agora"
-                  onClick={() => {
-                    setModalidade("agora")
-                    setErroValor(null)
-                  }}
-                  className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${
-                    modalidade === "agora"
-                      ? "border-primary bg-primary/5"
-                      : "border-border bg-muted/40 hover:bg-muted/40"
-                  }`}
-                >
-                  <Zap className="mt-0.5 size-5 shrink-0 text-primary" />
-                  <div>
-                    <p className="text-sm font-semibold text-foreground">Enviar agora</p>
-                    <p className="text-xs text-muted-foreground">
-                      Transferência instantânea 24h com débito imediato em conta.
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  id="modo-agendar"
-                  onClick={() => {
-                    setModalidade("agendar")
-                    setErroValor(null)
-                  }}
-                  className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${
-                    modalidade === "agendar"
-                      ? "border-primary bg-primary/5"
-                      : "border-border bg-muted/40 hover:bg-muted/40"
-                  }`}
-                >
-                  <CalendarClock className="mt-0.5 size-5 shrink-0 text-amber-700 dark:text-amber-400" />
-                  <div>
-                    <p className="text-sm font-semibold text-foreground">Agendar PIX</p>
-                    <p className="text-xs text-muted-foreground">
-                      Programe para uma data futura (fica pendente até a data).
-                    </p>
-                  </div>
-                </button>
-              </div>
-
-              {modalidade === "agendar" && (
-                <div className="mt-2 flex flex-col gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
-                  <Label htmlFor="data-agendamento" className="text-xs font-medium text-amber-800 dark:text-amber-300">
-                    Data programada para o envio
-                  </Label>
-                  <Input
-                    id="data-agendamento"
-                    type="date"
-                    min={DATA_MINIMA_AGENDAMENTO}
-                    value={dataAgendamento}
-                    onChange={(e) => {
-                      setDataAgendamento(e.target.value)
-                      setErroValor(null)
-                    }}
-                    className={inputClass}
-                  />
-                  <p className="text-xs text-amber-800 dark:text-amber-300/80">
-                    O PIX agendado ficará com status <strong>PENDENTE</strong> e poderá ser cancelado antes da execução.
-                  </p>
-                </div>
-              )}
-            </fieldset>
-
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="descricao-pix" className="text-foreground">
-                Descrição / mensagem (opcional)
-              </Label>
-              <Input
-                id="descricao-pix"
-                placeholder="Ex.: Divisão do jantar, aluguel de novembro..."
-                maxLength={80}
-                value={descricao}
-                onChange={(e) => setDescricao(e.target.value)}
-                className={inputClass}
-              />
-            </div>
-
             {erroValor && (
               <p
                 id="valor-erro"
@@ -1043,82 +664,13 @@ export function TransferirManager() {
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" /> {erroValor}
               </p>
             )}
-          </section>
 
-          {/* Coluna direita da Etapa 2: Localização (Func. 30) + Resumo + Navegação */}
-          <section aria-labelledby="localizacao-titulo" className={`${cardClass} flex flex-col justify-between gap-6`}>
-            <div className="flex flex-col gap-4">
-              <h2 id="localizacao-titulo" className="flex items-center gap-2 text-lg font-semibold">
-                <MapPin className="size-5 text-primary" /> Localização da transação
-              </h2>
-              <p className="-mt-2 text-xs text-muted-foreground">
-                Funcionalidade 30: registramos o local da operação para rastreabilidade e prevenção a fraudes.
-              </p>
-
-              <div className="flex flex-col gap-2">
-                <Label htmlFor="localizacao-input" className="text-foreground">
-                  Localização atual
-                </Label>
-                <div className="flex gap-2">
-                  <Input
-                    id="localizacao-input"
-                    value={localizacao}
-                    onChange={(e) => setLocalizacao(e.target.value)}
-                    placeholder="Cidade, UF (lat, lng)"
-                    className={inputClass}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={capturandoGeo}
-                    onClick={capturarGeolocalizacao}
-                    className="h-10 shrink-0  text-foreground"
-                    title="Detectar via GPS do navegador"
-                  >
-                    {capturandoGeo ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <LocateFixed className="size-4 text-primary" />
-                    )}
-                    GPS
-                  </Button>
-                </div>
-
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {CIDADES_SUGERIDAS.map((cid) => (
-                    <button
-                      key={cid}
-                      type="button"
-                      onClick={() => setLocalizacao(cid)}
-                      className={`rounded-md border px-2 py-1 text-[11px] transition-colors ${
-                        localizacao === cid
-                          ? "border-primary bg-primary/10 text-foreground"
-                          : "border-border bg-muted/50 text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {cid.split(" (")[0]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-border bg-muted/40 p-4 text-xs">
-                <p className="font-medium text-foreground">Para: {destino.titularNome}</p>
-                <p className="mt-0.5 text-muted-foreground">
-                  Conta {destino.numeroConta} · Chave {tipoInfo[destino.tipo]?.label}:{" "}
-                  <span className="font-mono text-muted-foreground">
-                    {formatChave(destino.tipo, destino.chave)}
-                  </span>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex gap-3">
+            <div className="flex gap-3 pt-2">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setEtapa(1)}
-                className="h-11  text-foreground"
+                className="h-11 text-foreground"
               >
                 <ArrowLeft className="size-4" /> Voltar
               </Button>
@@ -1134,7 +686,7 @@ export function TransferirManager() {
         </form>
       )}
 
-      {/* ETAPA 3: CONFIRMAR DADOS ANTES DE ENVIAR (Func. 8, 12, 30, 31) */}
+      {/* ETAPA 3: CONFIRMAR DADOS ANTES DE ENVIAR */}
       {etapa === 3 && destino && (
         <section aria-labelledby="confirmar-titulo" className={`${cardClass} mx-auto flex w-full max-w-2xl flex-col gap-6`}>
           <div className="flex items-start justify-between gap-4">
@@ -1143,17 +695,11 @@ export function TransferirManager() {
                 <Sparkles className="size-5 text-primary" /> 3. Confirme os dados do PIX
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Confira atentamente as informações antes de concluir a operação.
+                Confira atentamente as informações antes de concluir a transferência.
               </p>
             </div>
-            <span
-              className={`rounded-full px-3 py-1 text-xs font-medium ${
-                modalidade === "agendar"
-                  ? "bg-amber-500/20 text-amber-700 dark:text-amber-400"
-                  : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-600 dark:text-emerald-400"
-              }`}
-            >
-              {modalidade === "agendar" ? "PIX Agendado" : "Envio Imediato"}
+            <span className="rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              Envio Imediato
             </span>
           </div>
 
@@ -1162,16 +708,10 @@ export function TransferirManager() {
             <p className="mt-1 text-4xl font-bold tracking-tight text-primary">
               {formatBRL(valorNumerico)}
             </p>
-            {modalidade === "agendar" ? (
-              <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400">
-                <CalendarClock className="size-3.5" /> Agendado para {formatData(dataAgendamento)}
-              </p>
-            ) : (
-              <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-600 dark:text-emerald-400">
-                <Zap className="size-3.5" /> Sai da conta agora · Novo saldo:{" "}
-                {formatBRL(contaOrigem.saldo - valorNumerico)}
-              </p>
-            )}
+            <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+              <Zap className="size-3.5" /> Sai da conta agora · Novo saldo:{" "}
+              {formatBRL(contaOrigem.saldo - valorNumerico)}
+            </p>
           </div>
 
           <dl className="grid gap-4 rounded-xl border border-border bg-muted/40 p-5 text-sm sm:grid-cols-2">
@@ -1189,23 +729,11 @@ export function TransferirManager() {
                 {formatChave(destino.tipo, destino.chave)}
               </dd>
             </div>
-            <div className="border-t border-border pt-3">
+            <div className="border-t border-border pt-3 sm:col-span-2">
               <dt className="text-xs text-muted-foreground">Quem envia (Origem)</dt>
-              <dd className="mt-0.5 font-medium text-foreground">{contaOrigem.usuarioNome}</dd>
+              <dd className="mt-0.5 font-medium text-foreground">{contaOrigem.usuarioNome || usuarioAtivo.nome}</dd>
               <dd className="text-xs text-muted-foreground">Conta {contaOrigem.numeroConta}</dd>
             </div>
-            <div className="border-t border-border pt-3">
-              <dt className="text-xs text-muted-foreground">Localização registrada (Func. 30)</dt>
-              <dd className="mt-0.5 flex items-center gap-1.5 font-medium text-foreground">
-                <MapPin className="size-3.5 shrink-0 text-primary" /> {localizacao}
-              </dd>
-            </div>
-            {descricao.trim() && (
-              <div className="border-t border-border pt-3 sm:col-span-2">
-                <dt className="text-xs text-muted-foreground">Descrição</dt>
-                <dd className="mt-0.5 text-foreground">{descricao}</dd>
-              </div>
-            )}
           </dl>
 
           {erroConfirmacao && (
@@ -1223,7 +751,7 @@ export function TransferirManager() {
               variant="outline"
               disabled={enviando}
               onClick={() => setEtapa(2)}
-              className="h-11  text-foreground"
+              className="h-11 text-foreground"
             >
               <ArrowLeft className="size-4" /> Alterar valor
             </Button>
@@ -1236,10 +764,6 @@ export function TransferirManager() {
             >
               {enviando ? (
                 <Loader2 className="size-4 animate-spin" />
-              ) : modalidade === "agendar" ? (
-                <>
-                  <CalendarClock className="size-4" /> Confirmar agendamento PIX
-                </>
               ) : (
                 <>
                   <Send className="size-4" /> Confirmar e transferir agora
@@ -1255,9 +779,8 @@ export function TransferirManager() {
         <ComprovanteCard
           transacao={comprovante}
           destino={destino}
+          nomePagador={contaOrigem.usuarioNome || usuarioAtivo.nome}
           saldoAtualOrigem={contaOrigem.saldo}
-          cancelando={cancelandoAgendamento}
-          onCancelarAgendamento={cancelarPixAgendado}
           onNovaTransferencia={novaTransferencia}
         />
       )}
@@ -1268,7 +791,7 @@ export function TransferirManager() {
 function Stepper({ etapa }: { etapa: Etapa }) {
   const passos = [
     { num: 1, label: "Destino" },
-    { num: 2, label: "Valor e Data" },
+    { num: 2, label: "Valor" },
     { num: 3, label: "Confirmar" },
     { num: 4, label: "Comprovante" },
   ] as const
@@ -1286,7 +809,7 @@ function Stepper({ etapa }: { etapa: Etapa }) {
                 atual
                   ? "bg-primary text-primary-foreground"
                   : concluido
-                    ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-600 dark:text-emerald-400"
+                    ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400"
                     : "border border-border bg-muted/50 text-muted-foreground"
               }`}
             >
@@ -1304,16 +827,14 @@ function Stepper({ etapa }: { etapa: Etapa }) {
 function ComprovanteCard({
   transacao,
   destino,
+  nomePagador,
   saldoAtualOrigem,
-  cancelando,
-  onCancelarAgendamento,
   onNovaTransferencia,
 }: {
   transacao: Transacao
   destino: DestinoResolvido
+  nomePagador: string
   saldoAtualOrigem: number
-  cancelando: boolean
-  onCancelarAgendamento: () => Promise<void>
   onNovaTransferencia: () => void
 }) {
   const { copiado, copiar } = useCopiar()
@@ -1322,42 +843,12 @@ function ComprovanteCard({
   const resumoTexto = [
     `COMPROVANTE PIX #${transacao.id} (${transacao.status})`,
     `Valor: ${formatBRL(transacao.valor)}`,
-    `De: ${usuarioMock.nome} (Conta ${transacao.contaOrigem})`,
+    `De: ${nomePagador} (Conta ${transacao.contaOrigem})`,
     `Para: ${destino.titularNome} (Conta ${transacao.contaDestino})`,
     `Chave: ${formatChave(destino.tipo, destino.chave)} (${destino.tipo})`,
-    transacao.agendadaPara
-      ? `Agendado para: ${formatData(transacao.agendadaPara)}`
-      : `Realizado em: ${formatDataHora(transacao.dataHora)}`,
-    `Localização: ${transacao.localizacao ?? "Não informada"}`,
+    `Realizado em: ${formatDataHora(transacao.dataHora)}`,
     `Autenticação: ${codigoAutenticacao}`,
   ].join("\n")
-
-  const statusBadge = {
-    CONCLUIDA: {
-      titulo: "PIX enviado com sucesso!",
-      subtitulo: "O valor já foi creditado na conta de destino.",
-      badge: "Concluída",
-      cor: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-600 dark:text-emerald-400 border-emerald-500/30",
-    },
-    PENDENTE: {
-      titulo: "PIX agendado com sucesso!",
-      subtitulo: `Programado para ${transacao.agendadaPara ? formatData(transacao.agendadaPara) : "data futura"}.`,
-      badge: "Pendente · Agendado",
-      cor: "bg-amber-500/20 text-amber-700 dark:text-amber-400 border-amber-500/30",
-    },
-    CANCELADA: {
-      titulo: "Agendamento PIX cancelado",
-      subtitulo: "Esta transação pendente foi cancelada e não será debitada.",
-      badge: "Cancelada",
-      cor: "bg-slate-500/30 text-muted-foreground border-slate-500/40",
-    },
-    ESTORNADA: {
-      titulo: "PIX estornado",
-      subtitulo: "O valor foi devolvido à conta de origem.",
-      badge: "Estornada",
-      cor: "bg-indigo-500/20 text-indigo-700 dark:text-indigo-400 border-indigo-500/30",
-    },
-  }[transacao.status]
 
   return (
     <section
@@ -1366,21 +857,15 @@ function ComprovanteCard({
     >
       <div className="flex flex-col items-center gap-2 text-center">
         <span className="flex size-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg shadow-teal-500/20">
-          {transacao.status === "PENDENTE" ? (
-            <CalendarClock className="size-7" />
-          ) : transacao.status === "CANCELADA" ? (
-            <XCircle className="size-7" />
-          ) : (
-            <CheckCircle2 className="size-7" />
-          )}
+          <CheckCircle2 className="size-7" />
         </span>
-        <span className={`mt-1 rounded-full border px-3 py-0.5 text-xs font-medium ${statusBadge.cor}`}>
-          {statusBadge.badge}
+        <span className="mt-1 rounded-full border border-emerald-500/30 bg-emerald-500/20 px-3 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+          Concluída
         </span>
         <h2 id="comprovante-titulo" className="mt-1 text-2xl font-semibold tracking-tight">
-          {statusBadge.titulo}
+          PIX enviado com sucesso!
         </h2>
-        <p className="text-sm text-muted-foreground">{statusBadge.subtitulo}</p>
+        <p className="text-sm text-muted-foreground">O valor já foi creditado na conta de destino.</p>
         <p id="comprovante-valor" className="mt-2 text-4xl font-bold tracking-tight text-primary">
           {formatBRL(transacao.valor)}
         </p>
@@ -1395,12 +880,6 @@ function ComprovanteCard({
           <dt className="text-xs text-muted-foreground">Data e hora do registro</dt>
           <dd className="mt-0.5 font-medium text-foreground">{formatDataHora(transacao.dataHora)}</dd>
         </div>
-        {transacao.agendadaPara && (
-          <div className="sm:col-span-2">
-            <dt className="text-xs text-amber-700 dark:text-amber-400">Data programada (PIX Agendado)</dt>
-            <dd className="mt-0.5 font-semibold text-amber-800 dark:text-amber-300">{formatData(transacao.agendadaPara)}</dd>
-          </div>
-        )}
         <div className="border-t border-border pt-3">
           <dt className="text-xs text-muted-foreground">Destinatário</dt>
           <dd className="mt-0.5 font-semibold text-foreground">{destino.titularNome}</dd>
@@ -1411,23 +890,11 @@ function ComprovanteCard({
         </div>
         <div className="border-t border-border pt-3">
           <dt className="text-xs text-muted-foreground">Pagador (Origem)</dt>
-          <dd className="mt-0.5 font-semibold text-foreground">{usuarioMock.nome}</dd>
+          <dd className="mt-0.5 font-semibold text-foreground">{nomePagador}</dd>
           <dd className="text-xs text-muted-foreground">
             Conta {transacao.contaOrigem} · Saldo atual: {formatBRL(saldoAtualOrigem)}
           </dd>
         </div>
-        <div className="border-t border-border pt-3 sm:col-span-2">
-          <dt className="text-xs text-muted-foreground">Localização registrada (Func. 30)</dt>
-          <dd className="mt-0.5 flex items-center gap-1.5 text-foreground">
-            <MapPin className="size-3.5 text-primary" /> {transacao.localizacao}
-          </dd>
-        </div>
-        {transacao.descricao && (
-          <div className="border-t border-border pt-3 sm:col-span-2">
-            <dt className="text-xs text-muted-foreground">Descrição</dt>
-            <dd className="mt-0.5 text-foreground">{transacao.descricao}</dd>
-          </div>
-        )}
         <div className="border-t border-border pt-3 sm:col-span-2">
           <dt className="text-xs text-muted-foreground">Código de autenticação</dt>
           <dd className="mt-0.5 font-mono text-xs text-muted-foreground">{codigoAutenticacao}</dd>
@@ -1439,7 +906,7 @@ function ComprovanteCard({
           type="button"
           variant="outline"
           onClick={() => copiar("comprovante", resumoTexto)}
-          className="flex-1  text-foreground"
+          className="flex-1 text-foreground"
         >
           {copiado === "comprovante" ? <Check className="text-emerald-600 dark:text-emerald-400" /> : <Copy />}
           {copiado === "comprovante" ? "Comprovante copiado" : "Copiar comprovante"}
@@ -1448,22 +915,10 @@ function ComprovanteCard({
           type="button"
           variant="outline"
           onClick={() => window.print()}
-          className=" text-foreground"
+          className="text-foreground"
         >
           <Printer className="size-4" /> Imprimir
         </Button>
-        {transacao.status === "PENDENTE" && (
-          <Button
-            id="cancelar-agendamento-btn"
-            type="button"
-            variant="destructive"
-            disabled={cancelando}
-            onClick={onCancelarAgendamento}
-          >
-            {cancelando ? <Loader2 className="size-4 animate-spin" /> : <XCircle className="size-4" />}
-            Cancelar agendamento
-          </Button>
-        )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">

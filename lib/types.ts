@@ -23,20 +23,4 @@ export type Transacao = {
   chaveDestino?: string
   tipoChave?: string
   destinatarioNome?: string
-  localizacao?: string
-  agendadaPara?: string // AAAA-MM-DD quando for PIX agendado
-  descricao?: string
-}
-
-// Espelha model.Contato (Usuario associado + contas/chaves conhecidas no diretório)
-export type Contato = {
-  usuarioId: number
-  nome: string
-  cpf: string
-  email: string
-  telefone: string
-  apelido?: string
-  numeroConta: string
-  contaBloqueada?: boolean
-  chavesPix: ChavePix[]
 }

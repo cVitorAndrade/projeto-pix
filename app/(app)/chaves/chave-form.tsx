@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { CheckCircle2, Loader2, RefreshCw, XCircle } from "lucide-react"
+import { CheckCircle2, Loader2, Sparkles, XCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -14,7 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import {
-  TIPOS,
+  detectarENormalizarChave,
   gerarChaveAleatoria,
   mascararEntrada,
   normalizar,
@@ -22,6 +22,7 @@ import {
   formatChave,
   type TipoChave,
 } from "@/lib/chaves"
+import { apiChaves, ErroApi } from "@/lib/api"
 import type { ChavePix, Conta } from "@/lib/types"
 
 export type FormChaveEstado =
@@ -80,63 +81,105 @@ function ChaveForm({
   onSalvar: (estado: FormChaveEstado, tipo: TipoChave, valor: string) => Promise<void>
 }) {
   const alterando = estado.modo === "alterar"
-  const tipoInicial: TipoChave = alterando ? (estado.chave.tipo as TipoChave) : "CPF"
+  const tipoFixoAlteracao: TipoChave | null = alterando
+    ? (estado.chave.tipo as TipoChave)
+    : null
 
-  const [tipo, setTipo] = useState<TipoChave>(tipoInicial)
-  const [valor, setValor] = useState(() =>
-    tipoInicial === "CPF" && !alterando ? mascararEntrada("CPF", cpfTitular) : ""
-  )
+  const [valor, setValor] = useState("")
   const [erro, setErro] = useState<string | null>(null)
   const [resultado, setResultado] = useState<Resultado | null>(null)
   const [salvando, setSalvando] = useState(false)
+  const [gerandoAleatoria, setGerandoAleatoria] = useState(false)
 
-  const aleatoria = tipo === "ALEATORIA"
+  // Detecta automaticamente o tipo enquanto o usuário digita (ou usa o tipo fixo na alteração)
+  const deteccao = tipoFixoAlteracao
+    ? (() => {
+        const r = normalizar(tipoFixoAlteracao, valor)
+        return r.valida
+          ? ({ valida: true, tipo: tipoFixoAlteracao, valor: r.valor } as const)
+          : ({ valida: false, tipo: tipoFixoAlteracao, motivo: r.motivo } as const)
+      })()
+    : detectarENormalizarChave(valor, cpfTitular)
 
-  function escolherTipo(t: TipoChave) {
-    setTipo(t)
-    setErro(null)
-    setResultado(null)
-    if (t === "ALEATORIA") setValor(gerarChaveAleatoria())
-    else if (t === "CPF") setValor(mascararEntrada("CPF", cpfTitular))
-    else setValor("")
-  }
+  const tipoDetectado: TipoChave = deteccao.tipo
 
   function alterarValor(v: string) {
-    setValor(mascararEntrada(tipo, v))
+    setValor(tipoFixoAlteracao ? mascararEntrada(tipoFixoAlteracao, v) : v)
     setErro(null)
     setResultado(null)
   }
 
-  // Equivale ao POST /chaves/validar: formato + disponibilidade.
-  function validar(): string | null {
-    const r = normalizar(tipo, valor)
-    if (!r.valida) {
-      setResultado({ valida: false, mensagem: r.motivo })
-      return null
+  async function preencherChaveAleatoria() {
+    setErro(null)
+    setResultado(null)
+    setGerandoAleatoria(true)
+    try {
+      const res = await apiChaves.gerarAleatoria()
+      setValor(res.chave)
+    } catch {
+      setValor(gerarChaveAleatoria())
+    } finally {
+      setGerandoAleatoria(false)
     }
-    const atual = alterando ? estado.chave.valor : null
-    if (r.valor !== atual && tomadas.has(r.valor)) {
-      setResultado({ valida: true, mensagem: "Formato válido, mas esta chave já está cadastrada." })
-      return r.valor
+  }
+
+  // Consulta POST /chaves/validar na API com o tipo detectado automaticamente
+  async function validar() {
+    setErro(null)
+    if (!deteccao.valida) {
+      setResultado({ valida: false, mensagem: deteccao.motivo })
+      return
     }
-    setResultado({ valida: true, mensagem: "Formato válido e chave disponível." })
-    return r.valor
+    try {
+      const r = await apiChaves.validar(deteccao.tipo, deteccao.valor)
+      if (!r.valida) {
+        setResultado({ valida: false, mensagem: r.motivo })
+        return
+      }
+      if (!r.disponivel) {
+        setResultado({
+          valida: true,
+          mensagem: `Identificado como ${tipoInfo[deteccao.tipo].label}, mas esta chave já está cadastrada na API.`,
+        })
+        return
+      }
+      setResultado({
+        valida: true,
+        mensagem: `Identificado como ${tipoInfo[deteccao.tipo].label} — formato válido e chave disponível na API.`,
+      })
+    } catch {
+      const atual = alterando ? estado.chave.valor : null
+      if (deteccao.valor !== atual && tomadas.has(deteccao.valor)) {
+        setResultado({
+          valida: true,
+          mensagem: `Identificado como ${tipoInfo[deteccao.tipo].label}, mas esta chave já está cadastrada.`,
+        })
+        return
+      }
+      setResultado({
+        valida: true,
+        mensagem: `Identificado como ${tipoInfo[deteccao.tipo].label} — formato válido e chave disponível.`,
+      })
+    }
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    const r = normalizar(tipo, valor)
-    if (!r.valida) return setErro(r.motivo)
-    if (tipo === "CPF" && r.valor !== cpfTitular)
+    if (!deteccao.valida) return setErro(deteccao.motivo)
+    if (deteccao.tipo === "CPF" && deteccao.valor !== cpfTitular)
       return setErro("A chave CPF deve ser o CPF do titular da conta.")
-    if (alterando && r.valor === estado.chave.valor)
+    if (alterando && deteccao.valor === estado.chave.valor)
       return setErro("Informe um valor diferente do atual.")
-    if (tomadas.has(r.valor)) return setErro("Esta chave PIX já está cadastrada.")
 
     setErro(null)
     setSalvando(true)
-    await onSalvar(estado, tipo, r.valor)
-    setSalvando(false)
+    try {
+      await onSalvar(estado, deteccao.tipo, deteccao.valor)
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : "Erro ao salvar chave na API.")
+    } finally {
+      setSalvando(false)
+    }
   }
 
   return (
@@ -145,81 +188,80 @@ function ChaveForm({
         <DialogTitle>{alterando ? "Alterar chave PIX" : "Nova chave PIX"}</DialogTitle>
         <DialogDescription>
           {alterando
-            ? `Informe o novo valor da chave ${tipoInfo[tipoInicial].label}. O tipo não pode mudar.`
-            : `A chave será associada à conta ${conta.numeroConta}.`}
+            ? `Informe o novo valor da chave (${tipoInfo[tipoFixoAlteracao!].label}).`
+            : `Digite seu CPF, CNPJ, e-mail, telefone ou gere uma chave aleatória para a conta ${conta.numeroConta}. O tipo é identificado automaticamente.`}
         </DialogDescription>
       </DialogHeader>
 
-      {!alterando && (
-        <fieldset className="flex flex-col gap-2">
-          <legend className="mb-1 text-sm font-medium">Tipo de chave</legend>
-          <div role="radiogroup" aria-label="Tipo de chave" className="flex flex-wrap gap-2">
-            {TIPOS.map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="radio"
-                aria-checked={tipo === t}
-                onClick={() => escolherTipo(t)}
-                className={`rounded-lg border px-3 py-1.5 text-sm transition-colors ${
-                  tipo === t
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-input hover:bg-muted"
-                }`}
-              >
-                {tipoInfo[t].label}
-              </button>
-            ))}
-          </div>
-        </fieldset>
-      )}
-
       <div className="flex flex-col gap-2">
-        <Label htmlFor="chave-valor">
-          {alterando ? "Novo valor" : aleatoria ? "Chave aleatória" : "Valor da chave"}
-        </Label>
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="chave-valor">
+            {alterando ? "Novo valor" : "Chave PIX"}
+          </Label>
+          {valor.trim() && (
+            <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+              Tipo detectado: {tipoInfo[tipoDetectado].label}
+            </span>
+          )}
+        </div>
+
         {alterando && (
           <p className="text-xs text-muted-foreground">
             Atual: {formatChave(estado.chave.tipo, estado.chave.valor)}
           </p>
         )}
+
         <div className="flex gap-2">
           <Input
             id="chave-valor"
             value={valor}
             onChange={(e) => alterarValor(e.target.value)}
-            placeholder={tipoInfo[tipo].placeholder}
-            readOnly={aleatoria}
+            placeholder={
+              tipoFixoAlteracao
+                ? tipoInfo[tipoFixoAlteracao].placeholder
+                : "CPF, CNPJ, e-mail, telefone ou UUID"
+            }
             autoComplete="off"
+            autoFocus
             aria-invalid={!!erro}
             aria-describedby={erro ? "chave-erro" : undefined}
-            className={aleatoria ? "font-mono text-xs" : undefined}
+            className={tipoDetectado === "ALEATORIA" ? "font-mono text-xs" : undefined}
           />
-          {aleatoria ? (
-            <Button
+          <Button type="button" variant="outline" className="h-10 shrink-0" onClick={validar}>
+            Validar
+          </Button>
+        </div>
+
+        {!alterando && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <button
               type="button"
-              variant="outline"
-              className="h-10 shrink-0"
               onClick={() => {
-                setValor(gerarChaveAleatoria())
+                setValor(mascararEntrada("CPF", cpfTitular))
                 setErro(null)
                 setResultado(null)
               }}
+              className="text-xs text-muted-foreground hover:text-primary hover:underline"
             >
-              <RefreshCw className="size-4" /> Gerar outra
-            </Button>
-          ) : (
-            <Button type="button" variant="outline" className="h-10 shrink-0" onClick={validar}>
-              Validar
-            </Button>
-          )}
-        </div>
+              Usar meu CPF ({formatChave("CPF", cpfTitular)})
+            </button>
 
-        {tipo === "CPF" && !alterando && (
-          <p className="text-xs text-muted-foreground">
-            A chave CPF deve ser o CPF do titular da conta.
-          </p>
+            <button
+              type="button"
+              disabled={gerandoAleatoria}
+              onClick={preencherChaveAleatoria}
+              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline disabled:opacity-50"
+            >
+              {gerandoAleatoria ? (
+                <Loader2 className="size-3 animate-spin" />
+              ) : (
+                <Sparkles className="size-3" />
+              )}
+              Gerar chave aleatória
+            </button>
+          </div>
         )}
+
         {erro && (
           <p id="chave-erro" role="alert" className="text-xs text-destructive">
             {erro}

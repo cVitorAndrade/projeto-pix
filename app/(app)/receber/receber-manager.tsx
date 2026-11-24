@@ -1,18 +1,19 @@
 "use client"
 
 import Link from "next/link"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { QRCodeSVG } from "qrcode.react"
 import { Check, Copy, KeyRound, Lock, QrCode, Wallet } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useCopiar } from "@/hooks/use-copiar"
-import { contasUsuarioMock, usuarioMock } from "@/lib/mock-data"
+import { usuarioMock } from "@/lib/mock-data"
 import { formatBRL } from "@/lib/format"
 import { gerarBrCode } from "@/lib/brcode"
 import { formatChave, tipoInfo, type TipoChave } from "@/lib/chaves"
 import { parseValor } from "@/lib/money"
+import { apiContas, sincronizarSessaoComApi } from "@/lib/api"
 import type { Conta } from "@/lib/types"
 
 const select =
@@ -20,16 +21,56 @@ const select =
 const card = "rounded-xl border bg-card p-6 text-card-foreground shadow-xs sm:p-8"
 
 export function ReceberManager() {
-  const [contas] = useState<Conta[]>(contasUsuarioMock)
-  const [numero, setNumero] = useState(contas[0].numeroConta)
+  const [nomeTitular, setNomeTitular] = useState(usuarioMock.nome)
+  const [contas, setContas] = useState<Conta[]>([])
+  const [numero, setNumero] = useState("")
+
+  useEffect(() => {
+    let ativo = true
+    ;(async () => {
+      try {
+        const u = await sincronizarSessaoComApi()
+        if (!ativo) return
+        setNomeTitular(u.nome)
+        const lista = await apiContas.listar(u.id)
+        if (ativo) {
+          setContas(lista)
+          setNumero((atual) =>
+            lista.some((c) => c.numeroConta === atual) ? atual : (lista[0]?.numeroConta ?? "")
+          )
+        }
+      } catch {
+        /* mantém fallback */
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [])
+
   const conta = contas.find((c) => c.numeroConta === numero) ?? contas[0]
+
+  if (!conta) {
+    return (
+      <section className={`${card} flex flex-col items-center justify-center gap-3 py-14 text-center`}>
+        <Wallet className="size-10 text-muted-foreground" />
+        <h2 className="text-lg font-semibold">Você ainda não possui uma conta bancária</h2>
+        <p className="max-w-xs text-sm text-muted-foreground">
+          Crie uma conta em Minhas Contas e associe uma chave PIX para gerar seu QR Code.
+        </p>
+        <Button render={<Link href="/contas" />} nativeButton={false} variant="outline">
+          Ir para Minhas Contas
+        </Button>
+      </section>
+    )
+  }
 
   return (
     <>
       <div>
         <h1 className="text-3xl font-semibold tracking-tight">Receber PIX</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Mostre seu QR Code ou compartilhe sua chave para quem vai pagar. O saldo é atualizado automaticamente quando a transferência chega.
+          Mostre seu QR Code ou compartilhe sua chave para quem vai pagar. O saldo é atualizado automaticamente na API quando a transferência chega.
         </p>
       </div>
 
@@ -90,12 +131,12 @@ export function ReceberManager() {
         </p>
       )}
 
-      <QrCard key={conta.numeroConta} conta={conta} />
+      <QrCard key={conta.numeroConta} conta={conta} nomeTitular={nomeTitular} />
     </>
   )
 }
 
-function QrCard({ conta }: { conta: Conta }) {
+function QrCard({ conta, nomeTitular }: { conta: Conta; nomeTitular: string }) {
   const ativas = conta.chavesPix.filter((k) => !k.suspensa)
   const [chaveValor, setChaveValor] = useState(ativas[0]?.valor ?? "")
   const [valorTxt, setValorTxt] = useState("")
@@ -125,7 +166,7 @@ function QrCard({ conta }: { conta: Conta }) {
   const brcode = gerarBrCode({
     tipo: chave.tipo,
     chave: chave.valor,
-    nome: usuarioMock.nome,
+    nome: nomeTitular,
     valor: valor ?? undefined,
   })
   const chaveFmt = formatChave(chave.tipo, chave.valor)

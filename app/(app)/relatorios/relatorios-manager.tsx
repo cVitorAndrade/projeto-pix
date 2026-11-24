@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -20,16 +20,12 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import {
-  contasExternasDiretorioMock,
-  contasUsuarioMock,
-  transacoesMock,
-  usuarioMock,
-} from "@/lib/mock-data"
+import { usuarioMock } from "@/lib/mock-data"
 import { formatBRL, formatData, formatDataHora } from "@/lib/format"
 import { maskCnpj } from "@/lib/chaves"
 import { maskCpf } from "@/lib/validation"
-import type { StatusTransacao, Transacao } from "@/lib/types"
+import { apiContas, apiPix, apiUsuarios, sincronizarSessaoComApi } from "@/lib/api"
+import type { Conta, StatusTransacao, Transacao } from "@/lib/types"
 
 const cardClass = "rounded-xl border bg-card p-6 text-card-foreground shadow-xs sm:p-8"
 const inputClass = ""
@@ -59,52 +55,127 @@ const statusEstilo: Record<StatusTransacao, { label: string; className: string }
   },
 }
 
-const ATALHOS_PERIODO = [
-  { label: "Hoje (17/11)", inicio: "2026-11-17", fim: "2026-11-17" },
-  { label: "Últimos 3 dias", inicio: "2026-11-15", fim: "2026-11-17" },
-  { label: "Últimos 7 dias", inicio: "2026-11-10", fim: "2026-11-17" },
-  { label: "Novembro / 2026", inicio: "2026-11-01", fim: "2026-11-30" },
-]
+function dataLocalISO(base: Date, offsetDias = 0) {
+  const d = new Date(base)
+  d.setDate(d.getDate() + offsetDias)
+  const ano = d.getFullYear()
+  const mes = String(d.getMonth() + 1).padStart(2, "0")
+  const dia = String(d.getDate()).padStart(2, "0")
+  return `${ano}-${mes}-${dia}`
+}
+
+function limitesMesAtual(base: Date) {
+  const ano = base.getFullYear()
+  const mes = base.getMonth()
+  const ultimoDia = new Date(ano, mes + 1, 0).getDate()
+  const mesStr = String(mes + 1).padStart(2, "0")
+  return {
+    inicio: `${ano}-${mesStr}-01`,
+    fim: `${ano}-${mesStr}-${String(ultimoDia).padStart(2, "0")}`,
+  }
+}
 
 export function RelatoriosManager() {
-  // TODO: Funcionalidade 18 — GET /transacoes?usuarioId={id} (TransacaoService.gerarRelatorioPorUsuario)
-  // TODO: Funcionalidade 19 — GET /transacoes?inicio=AAAA-MM-DD&fim=AAAA-MM-DD (TransacaoService.gerarRelatorioPorPeriodo)
-  const [transacoes] = useState<Transacao[]>(transacoesMock)
+  const [atalhosPeriodo, setAtalhosPeriodo] = useState([
+    { label: "Hoje", inicio: "", fim: "" },
+    { label: "Últimos 3 dias", inicio: "", fim: "" },
+    { label: "Últimos 7 dias", inicio: "", fim: "" },
+    { label: "Este mês", inicio: "", fim: "" },
+  ])
+
+  const [transacoes, setTransacoes] = useState<Transacao[]>([])
+  const [contasApi, setContasApi] = useState<Conta[]>([])
+  const [usuariosApi, setUsuariosApi] = useState([usuarioMock])
 
   const [modo, setModo] = useState<TipoRelatorio>("usuario")
   const [usuarioId, setUsuarioId] = useState<number>(usuarioMock.id)
-  const [dataInicio, setDataInicio] = useState<string>("2026-11-10")
-  const [dataFim, setDataFim] = useState<string>("2026-11-17")
+  const [dataInicio, setDataInicio] = useState<string>("")
+  const [dataFim, setDataFim] = useState<string>("")
   const [avisoExportacao, setAvisoExportacao] = useState<string | null>(null)
+
+  useEffect(() => {
+    let ativo = true
+    ;(async () => {
+      try {
+        const u = await sincronizarSessaoComApi()
+        if (!ativo) return
+
+        const agora = new Date()
+        const hoje = dataLocalISO(agora, 0)
+        const tresDias = dataLocalISO(agora, -2)
+        const seteDias = dataLocalISO(agora, -6)
+        const mes = limitesMesAtual(agora)
+        const [, m, d] = hoje.split("-")
+
+        setAtalhosPeriodo([
+          { label: `Hoje (${d}/${m})`, inicio: hoje, fim: hoje },
+          { label: "Últimos 3 dias", inicio: tresDias, fim: hoje },
+          { label: "Últimos 7 dias", inicio: seteDias, fim: hoje },
+          { label: "Este mês", inicio: mes.inicio, fim: mes.fim },
+        ])
+        setDataInicio((atual) => atual || seteDias)
+        setDataFim((atual) => atual || hoje)
+        setUsuarioId(u.id)
+
+        const [todosUsuarios, todasContas] = await Promise.all([
+          apiUsuarios.listar(),
+          apiContas.listar(),
+        ])
+        if (!ativo) return
+        setUsuariosApi(todosUsuarios)
+        setContasApi(todasContas)
+      } catch {
+        /* mantém fallback */
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [])
+
+  // Consulta o endpoint real da API para o relatório selecionado:
+  // GET /transacoes?usuarioId={id} (Func. 18) ou GET /transacoes?inicio=AAAA-MM-DD&fim=AAAA-MM-DD (Func. 19)
+  useEffect(() => {
+    let ativo = true
+    ;(async () => {
+      try {
+        await sincronizarSessaoComApi()
+        if (modo === "usuario") {
+          const lista = await apiPix.listarTransacoes({ usuarioId })
+          if (ativo) setTransacoes(lista)
+        } else if (dataInicio && dataFim && dataInicio <= dataFim) {
+          const lista = await apiPix.listarTransacoes({ inicio: dataInicio, fim: dataFim })
+          if (ativo) setTransacoes(lista)
+        } else {
+          if (ativo) setTransacoes([])
+        }
+      } catch {
+        /* mantém estado atual */
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [modo, usuarioId, dataInicio, dataFim])
 
   // Consolida todos os usuários do sistema e suas respectivas contas para o filtro por usuário (Func. 18)
   const usuariosDisponiveis = useMemo<UsuarioRelatorio[]>(() => {
-    const principal: UsuarioRelatorio = {
-      id: usuarioMock.id,
-      nome: `${usuarioMock.nome} (Você)`,
-      documento: usuarioMock.cpf,
-      contas: contasUsuarioMock.map((c) => c.numeroConta),
-    }
-    const externos: UsuarioRelatorio[] = contasExternasDiretorioMock.map((ext) => ({
-      id: ext.usuarioId,
-      nome: ext.nome,
-      documento: ext.cpf,
-      contas: [ext.numeroConta],
+    return usuariosApi.map((u) => ({
+      id: u.id,
+      nome: u.nome,
+      documento: u.cpf,
+      contas: contasApi.filter((c) => c.usuarioId === u.id).map((c) => c.numeroConta),
     }))
-    return [principal, ...externos]
-  }, [])
+  }, [usuariosApi, contasApi])
 
   // Mapa de conta -> titular para enriquecer a tabela e a exportação CSV/PDF
   const infoPorConta = useMemo(() => {
     const mapa = new Map<string, { usuarioId: number; nome: string }>()
-    for (const c of contasUsuarioMock) {
+    for (const c of contasApi) {
       mapa.set(c.numeroConta, { usuarioId: c.usuarioId, nome: c.usuarioNome })
     }
-    for (const ext of contasExternasDiretorioMock) {
-      mapa.set(ext.numeroConta, { usuarioId: ext.usuarioId, nome: ext.nome })
-    }
     return mapa
-  }, [])
+  }, [contasApi])
 
   const usuarioSelecionado =
     usuariosDisponiveis.find((u) => u.id === usuarioId) ?? usuariosDisponiveis[0]
@@ -191,17 +262,12 @@ export function RelatoriosManager() {
     const cabecalho = [
       "ID",
       "Data/Hora",
-      "Data Agendada",
       "Status",
       "Conta Origem",
       "Titular Origem",
       "Conta Destino",
       "Titular Destino",
       "Valor (BRL)",
-      "Tipo Chave",
-      "Chave PIX",
-      "Localizacao",
-      "Descricao",
     ]
 
     const escapar = (v: string | number | undefined) => {
@@ -218,17 +284,12 @@ export function RelatoriosManager() {
       return [
         t.id,
         t.dataHora,
-        t.agendadaPara ?? "",
         t.status,
         t.contaOrigem,
         titOrigem,
         t.contaDestino,
         titDestino,
         t.valor.toFixed(2).replace(".", ","),
-        t.tipoChave ?? "",
-        t.chaveDestino ?? "",
-        t.localizacao ?? "",
-        t.descricao ?? "",
       ]
         .map(escapar)
         .join(";")
@@ -434,7 +495,7 @@ export function RelatoriosManager() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted-foreground">Períodos rápidos:</span>
-                {ATALHOS_PERIODO.map((at) => {
+                {atalhosPeriodo.map((at) => {
                   const ativo = dataInicio === at.inicio && dataFim === at.fim
                   return (
                     <button
@@ -594,11 +655,6 @@ export function RelatoriosManager() {
                       </td>
                       <td className="px-4 py-3.5 whitespace-nowrap text-xs text-foreground">
                         <div>{formatDataHora(t.dataHora)}</div>
-                        {t.agendadaPara && (
-                          <div className="text-[11px] text-amber-700 dark:text-amber-400">
-                            Agendado: {formatData(t.agendadaPara)}
-                          </div>
-                        )}
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="font-medium text-foreground">{nomeOrigem}</div>

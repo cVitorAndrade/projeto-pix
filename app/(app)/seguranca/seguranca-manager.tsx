@@ -3,14 +3,20 @@
 import Link from "next/link"
 import { useEffect, useMemo, useState } from "react"
 import {
+  Activity,
   CheckCircle2,
   Loader2,
   Lock,
   LockOpen,
+  LogIn,
+  LogOut,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
+  UserPen,
+  UserPlus,
   Wallet,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -27,10 +33,17 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { LIMITE_POR_PIX } from "@/lib/mock-data"
-import { formatBRL } from "@/lib/format"
+import { formatBRL, formatDataHora } from "@/lib/format"
 import { parseValor } from "@/lib/money"
-import { apiContas, apiPix, ErroApi, sincronizarSessaoComApi } from "@/lib/api"
-import type { Conta, Transacao } from "@/lib/types"
+import {
+  apiContas,
+  apiHistorico,
+  apiPix,
+  ErroApi,
+  estaAutenticado,
+  sincronizarSessaoComApi,
+} from "@/lib/api"
+import type { Conta, RegistroAtividade, Transacao } from "@/lib/types"
 
 const cardClass = "rounded-xl border bg-card p-6 text-card-foreground shadow-xs sm:p-8"
 
@@ -43,14 +56,69 @@ const MOTIVOS_FRAUDE = [
   "Bloqueio preventivo temporário pelo titular",
 ]
 
+const FILTROS_ATIVIDADE = [
+  { id: "TODAS", label: "Todas" },
+  { id: "LOGIN", label: "Logins" },
+  { id: "LOGOUT", label: "Logouts" },
+  { id: "CADASTRO_USUARIO", label: "Cadastro" },
+  { id: "ATUALIZACAO_USUARIO", label: "Perfil" },
+] as const
+
+type FiltroAtividade = (typeof FILTROS_ATIVIDADE)[number]["id"]
+
+function estiloAtividade(tipo: string) {
+  switch (tipo.toUpperCase()) {
+    case "LOGIN":
+      return {
+        label: "LOGIN",
+        icon: LogIn,
+        iconClass: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400",
+        badgeClass: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400",
+      }
+    case "LOGOUT":
+      return {
+        label: "LOGOUT",
+        icon: LogOut,
+        iconClass: "bg-amber-500/20 text-amber-700 dark:text-amber-400",
+        badgeClass: "bg-amber-500/20 text-amber-700 dark:text-amber-400",
+      }
+    case "CADASTRO_USUARIO":
+      return {
+        label: "CADASTRO",
+        icon: UserPlus,
+        iconClass: "bg-sky-500/20 text-sky-700 dark:text-sky-400",
+        badgeClass: "bg-sky-500/20 text-sky-700 dark:text-sky-400",
+      }
+    case "ATUALIZACAO_USUARIO":
+      return {
+        label: "PERFIL",
+        icon: UserPen,
+        iconClass: "bg-indigo-500/20 text-indigo-700 dark:text-indigo-400",
+        badgeClass: "bg-indigo-500/20 text-indigo-700 dark:text-indigo-400",
+      }
+    default:
+      return {
+        label: tipo,
+        icon: Activity,
+        iconClass: "bg-muted text-foreground",
+        badgeClass: "bg-muted text-foreground",
+      }
+  }
+}
+
 export function SegurancaManager() {
   const [contas, setContas] = useState<Conta[]>([])
   const [transacoes, setTransacoes] = useState<Transacao[]>([])
+  const [historicoAtividades, setHistoricoAtividades] = useState<RegistroAtividade[]>([])
+  const [filtroAtividade, setFiltroAtividade] = useState<FiltroAtividade>("TODAS")
+  const [carregandoHistorico, setCarregandoHistorico] = useState(false)
+  const [erroHistorico, setErroHistorico] = useState<string | null>(null)
   const [carregando, setCarregando] = useState(true)
   const [numeroSelecionado, setNumeroSelecionado] = useState("")
   const [hojeISO, setHojeISO] = useState("")
 
   useEffect(() => {
+    if (!estaAutenticado()) return
     let ativo = true
     ;(async () => {
       try {
@@ -85,6 +153,50 @@ export function SegurancaManager() {
       ativo = false
     }
   }, [])
+
+  async function recarregarHistorico(tipo: FiltroAtividade = filtroAtividade) {
+    setCarregandoHistorico(true)
+    setErroHistorico(null)
+    try {
+      const lista = await apiHistorico.consultar(tipo === "TODAS" ? undefined : tipo)
+      setHistoricoAtividades(lista)
+    } catch (err) {
+      setErroHistorico(
+        err instanceof ErroApi
+          ? err.message
+          : "Não foi possível consultar o histórico autenticado na API."
+      )
+    } finally {
+      setCarregandoHistorico(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!estaAutenticado()) return
+    let ativo = true
+    ;(async () => {
+      try {
+        const lista = await apiHistorico.consultar(
+          filtroAtividade === "TODAS" ? undefined : filtroAtividade
+        )
+        if (ativo) {
+          setErroHistorico(null)
+          setHistoricoAtividades(lista)
+        }
+      } catch (err) {
+        if (ativo) {
+          setErroHistorico(
+            err instanceof ErroApi
+              ? err.message
+              : "Não foi possível consultar o histórico autenticado na API."
+          )
+        }
+      }
+    })()
+    return () => {
+      ativo = false
+    }
+  }, [filtroAtividade])
 
   // Limite Diário de Transações PIX por conta (padrão R$ 2.000,00 conforme TransacaoService.LIMITE_TRANSFERENCIA)
   const [limitesPorConta, setLimitesPorConta] = useState<
@@ -226,18 +338,141 @@ export function SegurancaManager() {
     )
   }
 
+  const historicoSection = (
+    <section aria-labelledby="historico-atividades-titulo" className={cardClass}>
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
+        <div>
+          <h2
+            id="historico-atividades-titulo"
+            className="flex items-center gap-2 text-lg font-semibold"
+          >
+            <Activity className="size-5 text-primary" /> Histórico de Logins e Atividades
+          </h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Eventos autenticados retornados pela API via{" "}
+            <code className="font-mono text-primary">GET /historico</code> (com{" "}
+            <code className="font-mono">Authorization: Bearer</code>).
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="rounded-full border border-border bg-muted px-3 py-1 text-xs font-medium text-foreground">
+            {historicoAtividades.length}{" "}
+            {historicoAtividades.length === 1 ? "registro" : "registros"}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={carregandoHistorico}
+            onClick={() => recarregarHistorico()}
+            aria-label="Atualizar histórico de atividades"
+          >
+            <RefreshCw className={`size-3.5 ${carregandoHistorico ? "animate-spin" : ""}`} />
+            Atualizar
+          </Button>
+        </div>
+      </div>
+
+      <div
+        role="group"
+        aria-label="Filtrar histórico por tipo de atividade"
+        className="mb-4 flex flex-wrap gap-1.5"
+      >
+        {FILTROS_ATIVIDADE.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            aria-pressed={filtroAtividade === f.id}
+            onClick={() => setFiltroAtividade(f.id)}
+            className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+              filtroAtividade === f.id
+                ? "border-primary bg-primary/10 text-foreground"
+                : "border-border bg-muted/50 text-muted-foreground hover:bg-muted"
+            }`}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {erroHistorico ? (
+        <p
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <TriangleAlert className="size-4 shrink-0" /> {erroHistorico}
+        </p>
+      ) : historicoAtividades.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          Nenhuma atividade encontrada para o filtro selecionado.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border">
+          {historicoAtividades.map((item) => {
+            const estilo = estiloAtividade(item.tipoAtividade)
+            const Icon = estilo.icon
+            const dataFmt = item.dataHora ? formatDataHora(item.dataHora) : "—"
+            return (
+              <li
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-3.5"
+              >
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${estilo.iconClass}`}
+                  >
+                    <Icon className="size-4" />
+                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-foreground">
+                        {item.descricao}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${estilo.badgeClass}`}
+                      >
+                        {estilo.label}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+                      #{item.id} · {item.tipoAtividade}
+                    </p>
+                  </div>
+                </div>
+
+                <span className="text-xs text-muted-foreground">{dataFmt}</span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+
   if (!conta) {
     return (
-      <section className={`${cardClass} flex flex-col items-center justify-center gap-3 py-16 text-center`}>
-        <Wallet className="size-10 text-muted-foreground" />
-        <h2 className="text-lg font-semibold">Você ainda não possui uma conta bancária</h2>
-        <p className="max-w-sm text-sm text-muted-foreground">
-          Crie uma conta em Minhas Contas para configurar limites diários e bloqueio preventivo.
-        </p>
-        <Button render={<Link href="/contas" />} nativeButton={false} variant="outline">
-          Ir para Minhas Contas
-        </Button>
-      </section>
+      <>
+        <div>
+          <h1 className="text-3xl font-semibold tracking-tight">Segurança e Limites</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Acompanhe o histórico autenticado de acessos e gerencie a segurança das suas contas PIX.
+          </p>
+        </div>
+
+        <section className={`${cardClass} flex flex-col items-center justify-center gap-3 py-16 text-center`}>
+          <Wallet className="size-10 text-muted-foreground" />
+          <h2 className="text-lg font-semibold">Você ainda não possui uma conta bancária</h2>
+          <p className="max-w-sm text-sm text-muted-foreground">
+            Crie uma conta em Minhas Contas para configurar limites diários e bloqueio preventivo.
+          </p>
+          <Button render={<Link href="/contas" />} nativeButton={false} variant="outline">
+            Ir para Minhas Contas
+          </Button>
+        </section>
+
+        {historicoSection}
+      </>
     )
   }
 
@@ -508,6 +743,8 @@ export function SegurancaManager() {
           </p>
         </section>
       </div>
+
+      {historicoSection}
 
       {/* Modal de Confirmação de Bloqueio / Desbloqueio por Suspeita de Fraude */}
       <AlertDialog

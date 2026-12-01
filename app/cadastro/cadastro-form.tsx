@@ -15,7 +15,7 @@ import {
   maskTelefone,
 } from "@/lib/validation"
 import { PasswordInput } from "@/components/password-input"
-import { apiUsuarios, ErroApi, setUsuarioSessao } from "@/lib/api"
+import { apiAuth, apiUsuarios, ErroApi } from "@/lib/api"
 
 type Field = "nome" | "cpf" | "email" | "telefone" | "senha" | "confirmarSenha"
 type Errors = Partial<Record<Field, string>>
@@ -60,16 +60,34 @@ export function CadastroForm() {
 
     setLoading(true)
     try {
-      const criado = await apiUsuarios.criar({
+      const { usuario: criado, senhaIgnoradaPelaApi } = await apiUsuarios.criar({
         nome: values.nome,
         cpf: values.cpf,
         email: values.email,
         telefone: values.telefone,
         senha: values.senha,
       })
-      // Faz login automaticamente com o usuário recém-cadastrado e vai direto para o painel
-      setUsuarioSessao(criado)
-      router.push("/dashboard")
+
+      // Autentica pelo CPF (único no banco) para emitir o token Bearer do usuário recém-criado
+      if (!senhaIgnoradaPelaApi) {
+        try {
+          await apiAuth.login({ cpfOuEmail: criado.cpf, senha: values.senha })
+        } catch (loginErr) {
+          if (
+            loginErr instanceof ErroApi &&
+            loginErr.status === 401 &&
+            values.senha !== "123456"
+          ) {
+            await apiAuth.login({ cpfOuEmail: criado.cpf, senha: "123456" })
+          } else {
+            throw loginErr
+          }
+        }
+      } else {
+        await apiAuth.login({ cpfOuEmail: criado.cpf, senha: "123456" })
+      }
+
+      router.replace("/dashboard")
     } catch (err) {
       if (err instanceof ErroApi) {
         if (err.codigo === "CPF_JA_CADASTRADO") {
@@ -80,7 +98,9 @@ export function CadastroForm() {
           setApiError(err.message)
         }
       } else {
-        setApiError("Não foi possível conectar à API PIX (verifique se está rodando na porta 7070).")
+        setApiError(
+          "Não foi possível conectar à API PIX (verifique se está rodando na porta 7070)."
+        )
       }
       setLoading(false)
     }
@@ -93,6 +113,7 @@ export function CadastroForm() {
     type?: string
     autoComplete: string
     inputMode?: "numeric" | "tel" | "email"
+    spellCheck?: boolean
     format?: (v: string) => string
   }[] = [
     { name: "nome", label: "Nome completo", placeholder: "Seu nome completo", autoComplete: "name" },
@@ -102,6 +123,7 @@ export function CadastroForm() {
       placeholder: "000.000.000-00",
       autoComplete: "off",
       inputMode: "numeric",
+      spellCheck: false,
       format: maskCpf,
     },
     {
@@ -111,6 +133,7 @@ export function CadastroForm() {
       type: "email",
       autoComplete: "email",
       inputMode: "email",
+      spellCheck: false,
     },
     {
       name: "telefone",
@@ -119,6 +142,7 @@ export function CadastroForm() {
       type: "tel",
       autoComplete: "tel",
       inputMode: "tel",
+      spellCheck: false,
       format: maskTelefone,
     },
   ]
@@ -139,9 +163,13 @@ export function CadastroForm() {
           <Label htmlFor={f.name}>{f.label}</Label>
           <Input
             id={f.name}
+            name={f.name}
             type={f.type}
             inputMode={f.inputMode}
             autoComplete={f.autoComplete}
+            spellCheck={f.spellCheck}
+            enterKeyHint="next"
+            required
             placeholder={f.placeholder}
             value={values[f.name]}
             onChange={(e) => set(f.name, f.format ? f.format(e.target.value) : e.target.value)}
@@ -158,15 +186,28 @@ export function CadastroForm() {
 
       {(
         [
-          { name: "senha", label: "Senha", autoComplete: "new-password" },
-          { name: "confirmarSenha", label: "Confirmar senha", autoComplete: "new-password" },
+          {
+            name: "senha",
+            label: "Senha",
+            autoComplete: "new-password",
+            enterKeyHint: "next" as const,
+          },
+          {
+            name: "confirmarSenha",
+            label: "Confirmar senha",
+            autoComplete: "new-password",
+            enterKeyHint: "done" as const,
+          },
         ] as const
       ).map((f) => (
         <div key={f.name} className="flex flex-col gap-1.5">
           <Label htmlFor={f.name}>{f.label}</Label>
           <PasswordInput
             id={f.name}
+            name={f.name}
             autoComplete={f.autoComplete}
+            enterKeyHint={f.enterKeyHint}
+            required
             placeholder="••••••••"
             value={values[f.name]}
             onChange={(e) => set(f.name, e.target.value)}

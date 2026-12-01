@@ -16,7 +16,6 @@ import {
   AlertDialogTitle,
   AlertDialogCancel,
 } from "@/components/ui/alert-dialog"
-import { usuarioMock } from "@/lib/mock-data"
 import {
   isValidEmail,
   isValidTelefone,
@@ -24,8 +23,10 @@ import {
   maskTelefone,
 } from "@/lib/validation"
 import {
+  apiAuth,
   apiUsuarios,
   ErroApi,
+  getUsuarioSessao,
   setUsuarioSessao,
   sincronizarSessaoComApi,
 } from "@/lib/api"
@@ -35,12 +36,13 @@ type Errors = Partial<Record<Field, string>>
 
 export function PerfilForm() {
   const router = useRouter()
-  const [userId, setUserId] = useState<number>(usuarioMock.id)
-  const [cpf, setCpf] = useState<string>(usuarioMock.cpf)
+  const inicial = getUsuarioSessao()
+  const [userId, setUserId] = useState<number>(inicial.id)
+  const [cpf, setCpf] = useState<string>(inicial.cpf)
   const [saved, setSaved] = useState({
-    nome: usuarioMock.nome,
-    email: usuarioMock.email,
-    telefone: maskTelefone(usuarioMock.telefone),
+    nome: inicial.nome,
+    email: inicial.email,
+    telefone: maskTelefone(inicial.telefone),
   })
   const [values, setValues] = useState(saved)
   const [errors, setErrors] = useState<Errors>({})
@@ -127,8 +129,9 @@ export function PerfilForm() {
     setDeleteError(null)
     try {
       await apiUsuarios.remover(userId)
+      await apiAuth.logout()
       setDialogOpen(false)
-      router.push("/login")
+      router.replace("/login")
     } catch (err) {
       setDeleteError(
         err instanceof ErroApi

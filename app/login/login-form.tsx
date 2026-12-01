@@ -1,25 +1,23 @@
 "use client"
 
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useState } from "react"
-import { Loader2, TriangleAlert } from "lucide-react"
+import { Info, Loader2, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { PasswordInput } from "@/components/password-input"
 import { isValidCpf, isValidEmail } from "@/lib/validation"
-import {
-  apiUsuarios,
-  ErroApi,
-  setUsuarioSessao,
-  sincronizarSessaoComApi,
-} from "@/lib/api"
+import { apiAuth, ErroApi } from "@/lib/api"
 
 export function LoginForm() {
   const router = useRouter()
-  const [identifier, setIdentifier] = useState("maria@email.com")
-  const [password, setPassword] = useState("123456")
+  const searchParams = useSearchParams()
+  const sessaoExpirada = searchParams.get("motivo") === "sessao-expirada"
+
+  const [identifier, setIdentifier] = useState("")
+  const [password, setPassword] = useState("")
   const [errors, setErrors] = useState<{ identifier?: string; password?: string }>({})
   const [apiError, setApiError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -27,39 +25,47 @@ export function LoginForm() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setApiError(null)
+
     const next: typeof errors = {}
     const id = identifier.trim()
     if (!id) next.identifier = "Informe seu CPF ou e-mail."
     else if (!isValidEmail(id) && !isValidCpf(id))
       next.identifier = "CPF ou e-mail inválido."
-    if (password.length < 6) next.password = "A senha deve ter ao menos 6 caracteres."
+    if (!password.trim()) next.password = "Informe sua senha."
+
     setErrors(next)
     if (Object.keys(next).length) return
 
     setLoading(true)
     try {
-      // Garante que a API tenha dados iniciais se acabou de subir
-      await sincronizarSessaoComApi()
-      const autenticado = await apiUsuarios.login({
-        login: id,
+      await apiAuth.login({
+        cpfOuEmail: id,
         senha: password,
       })
 
-      setUsuarioSessao(autenticado)
-      router.push("/dashboard")
+      router.replace("/dashboard")
     } catch (err) {
       if (err instanceof ErroApi) {
         setApiError(err.message)
       } else {
         setApiError("Não foi possível conectar à API PIX na porta 7070.")
       }
-    } finally {
       setLoading(false)
     }
   }
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
+      {sessaoExpirada && !apiError && (
+        <p
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300"
+        >
+          <Info className="mt-0.5 size-4 shrink-0" />
+          Sua sessão expirou ou foi invalidada pelo servidor. Faça login novamente.
+        </p>
+      )}
+
       {apiError && (
         <p
           role="alert"
@@ -73,10 +79,20 @@ export function LoginForm() {
         <Label htmlFor="identifier">CPF ou e-mail</Label>
         <Input
           id="identifier"
+          name="cpfOuEmail"
           autoComplete="username"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint="next"
+          required
           placeholder="000.000.000-00 ou voce@email.com"
           value={identifier}
-          onChange={(e) => setIdentifier(e.target.value)}
+          onChange={(e) => {
+            setIdentifier(e.target.value)
+            setApiError(null)
+            if (errors.identifier) setErrors((prev) => ({ ...prev, identifier: undefined }))
+          }}
           aria-invalid={!!errors.identifier}
           aria-describedby={errors.identifier ? "identifier-error" : undefined}
         />
@@ -91,10 +107,17 @@ export function LoginForm() {
         <Label htmlFor="password">Senha</Label>
         <PasswordInput
           id="password"
+          name="senha"
           autoComplete="current-password"
+          enterKeyHint="done"
+          required
           placeholder="••••••••"
           value={password}
-          onChange={(e) => setPassword(e.target.value)}
+          onChange={(e) => {
+            setPassword(e.target.value)
+            setApiError(null)
+            if (errors.password) setErrors((prev) => ({ ...prev, password: undefined }))
+          }}
           aria-invalid={!!errors.password}
           aria-describedby={errors.password ? "password-error" : undefined}
         />

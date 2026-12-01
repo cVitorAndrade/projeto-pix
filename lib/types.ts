@@ -24,3 +24,22 @@ export type Transacao = {
   tipoChave?: string
   destinatarioNome?: string
 }
+
+export type LoginResposta = {
+  mensagem: string
+  token: string
+  usuarioId: number
+  nome: string
+}
+
+export type LogoutResposta = {
+  mensagem: string
+}
+
+export type RegistroAtividade = {
+  id: number
+  usuarioId: number
+  tipoAtividade: string
+  descricao: string
+  dataHora: string | null
+}

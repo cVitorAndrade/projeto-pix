@@ -1,10 +1,26 @@
 import * as React from "react"
-import type { ChavePix, Conta, Transacao } from "@/lib/types"
+import type {
+  ChavePix,
+  Conta,
+  LoginResposta,
+  LogoutResposta,
+  RegistroAtividade,
+  Transacao,
+} from "@/lib/types"
 import { usuarioMock, type Usuario } from "@/lib/mock-data"
-import { onlyDigits } from "@/lib/validation"
+import { isValidCpf, onlyDigits } from "@/lib/validation"
 
 const BASE = "/api-pix"
 const STORAGE_USER_KEY = "projeto-pix-usuario-ativo"
+const STORAGE_TOKEN_KEY = "projeto-pix-auth-token"
+const LEGACY_PASSWORDS_KEY = "projeto-pix-senhas-usuarios"
+
+export type SessaoSnapshot = {
+  token: string | null
+  usuario: Usuario | null
+}
+
+export type MotivoEncerramentoSessao = "manual" | "expirada" | null
 
 export class ErroApi extends Error {
   status: number
@@ -19,13 +35,193 @@ export class ErroApi extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+type RequestOptions = RequestInit & {
+  /** Quando false, não envia o cabeçalho Authorization mesmo que exista token salvo */
+  autenticado?: boolean
+  /** Token explícito para sobrescrever o token da sessão atual */
+  token?: string | null
+  /** Quando true, não limpa a sessão automaticamente em caso de 401 */
+  ignorarExpiracao?: boolean
+}
+
+// ==================== SESSÃO E TOKEN DO USUÁRIO LOGADO ====================
+
+const SERVER_SESSAO_SNAPSHOT: SessaoSnapshot = { token: null, usuario: null }
+const sessionListeners = new Set<() => void>()
+const tokensValidadosNaAba = new Set<string>()
+let cachedUserRaw: string | null = null
+let cachedTokenRaw: string | null = null
+let cachedSessao: SessaoSnapshot = SERVER_SESSAO_SNAPSHOT
+let ultimoMotivoEncerramento: MotivoEncerramentoSessao = null
+
+export function isTokenValidadoNaAba(token: string | null): boolean {
+  return Boolean(token && tokensValidadosNaAba.has(token))
+}
+
+function notificarSessao() {
+  sessionListeners.forEach((listener) => listener())
+}
+
+function handleStorageEvent(e: StorageEvent) {
+  if (e.key === STORAGE_USER_KEY || e.key === STORAGE_TOKEN_KEY || e.key === null) {
+    notificarSessao()
+  }
+}
+
+export function getSessaoSnapshot(): SessaoSnapshot {
+  if (typeof window === "undefined") return SERVER_SESSAO_SNAPSHOT
+  try {
+    const salvoUser = localStorage.getItem(STORAGE_USER_KEY)
+    const salvoToken = localStorage.getItem(STORAGE_TOKEN_KEY)
+
+    if (salvoUser !== cachedUserRaw || salvoToken !== cachedTokenRaw) {
+      let usuario: Usuario | null = null
+      if (salvoUser) {
+        try {
+          usuario = JSON.parse(salvoUser) as Usuario
+        } catch {
+          usuario = null
+        }
+      }
+      const token = salvoToken && salvoToken.trim() ? salvoToken.trim() : null
+      cachedUserRaw = salvoUser
+      cachedTokenRaw = salvoToken
+      cachedSessao = { token, usuario }
+    }
+
+    return cachedSessao
+  } catch {
+    return SERVER_SESSAO_SNAPSHOT
+  }
+}
+
+function getServerSessaoSnapshot(): SessaoSnapshot {
+  return SERVER_SESSAO_SNAPSHOT
+}
+
+export function getTokenSessao(): string | null {
+  return getSessaoSnapshot().token
+}
+
+export function getUsuarioSessaoOuNulo(): Usuario | null {
+  return getSessaoSnapshot().usuario
+}
+
+export function getUsuarioSessao(): Usuario {
+  return getSessaoSnapshot().usuario ?? usuarioMock
+}
+
+export function estaAutenticado(): boolean {
+  const { token, usuario } = getSessaoSnapshot()
+  return Boolean(token && usuario)
+}
+
+export function getUltimoMotivoEncerramento(): MotivoEncerramentoSessao {
+  return ultimoMotivoEncerramento
+}
+
+export function consumirMotivoEncerramento(): MotivoEncerramentoSessao {
+  const motivo = ultimoMotivoEncerramento
+  ultimoMotivoEncerramento = null
+  return motivo
+}
+
+export function setSessaoAutenticada(usuario: Usuario, token: string, marcarValidado = false) {
+  if (typeof window === "undefined") return
+  const userRaw = JSON.stringify(usuario)
+  const tokenLimpo = token.trim()
+  ultimoMotivoEncerramento = null
+  if (marcarValidado && tokenLimpo) {
+    tokensValidadosNaAba.add(tokenLimpo)
+  }
+  if (userRaw === cachedUserRaw && tokenLimpo === cachedTokenRaw) {
+    return
+  }
+  cachedUserRaw = userRaw
+  cachedTokenRaw = tokenLimpo
+  cachedSessao = { token: tokenLimpo, usuario }
+  localStorage.setItem(STORAGE_USER_KEY, userRaw)
+  localStorage.setItem(STORAGE_TOKEN_KEY, tokenLimpo)
+  localStorage.removeItem(LEGACY_PASSWORDS_KEY)
+  notificarSessao()
+}
+
+export function setUsuarioSessao(usuario: Usuario) {
+  if (typeof window === "undefined") return
+  const userRaw = JSON.stringify(usuario)
+  if (userRaw === cachedUserRaw) {
+    return
+  }
+  const tokenAtual = getTokenSessao()
+  cachedUserRaw = userRaw
+  cachedSessao = { token: tokenAtual, usuario }
+  localStorage.setItem(STORAGE_USER_KEY, userRaw)
+  notificarSessao()
+}
+
+export function limparUsuarioSessao(motivo: MotivoEncerramentoSessao = "manual") {
+  if (typeof window === "undefined") return
+  ultimoMotivoEncerramento = motivo
+  tokensValidadosNaAba.clear()
+  cachedUserRaw = null
+  cachedTokenRaw = null
+  cachedSessao = SERVER_SESSAO_SNAPSHOT
+  localStorage.removeItem(STORAGE_USER_KEY)
+  localStorage.removeItem(STORAGE_TOKEN_KEY)
+  localStorage.removeItem(LEGACY_PASSWORDS_KEY)
+  notificarSessao()
+}
+
+export function subscribeUsuarioSessao(cb: () => void) {
+  if (typeof window !== "undefined" && sessionListeners.size === 0) {
+    window.addEventListener("storage", handleStorageEvent)
+  }
+  sessionListeners.add(cb)
+  return () => {
+    sessionListeners.delete(cb)
+    if (typeof window !== "undefined" && sessionListeners.size === 0) {
+      window.removeEventListener("storage", handleStorageEvent)
+    }
+  }
+}
+
+export function useSessao(): SessaoSnapshot {
+  return React.useSyncExternalStore(
+    subscribeUsuarioSessao,
+    getSessaoSnapshot,
+    getServerSessaoSnapshot
+  )
+}
+
+export function useUsuarioAtivo(): Usuario {
+  const { usuario } = useSessao()
+  return usuario ?? usuarioMock
+}
+
+// ==================== CLIENTE HTTP ====================
+
+async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+  const { autenticado = true, token: tokenExplicito, ignorarExpiracao = false, ...fetchInit } =
+    init ?? {}
+
+  const token =
+    autenticado === false
+      ? null
+      : tokenExplicito !== undefined
+        ? tokenExplicito
+        : getTokenSessao()
+
+  const headers = new Headers(fetchInit.headers)
+  if (!headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json")
+  }
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`)
+  }
+
   const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+    ...fetchInit,
+    headers,
     cache: "no-store",
   })
 
@@ -34,149 +230,185 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   const texto = await res.text()
-  const dados = texto ? JSON.parse(texto) : null
+  let dados: Record<string, unknown> | null = null
+  if (texto) {
+    try {
+      dados = JSON.parse(texto) as Record<string, unknown>
+    } catch {
+      dados = null
+    }
+  }
 
   if (!res.ok) {
-    throw new ErroApi(
-      dados?.status ?? res.status,
-      dados?.erro ?? "ERRO_API",
-      dados?.mensagem ?? `Erro HTTP ${res.status}`,
-      dados?.correlationId
-    )
+    const status = typeof dados?.status === "number" ? dados.status : res.status
+    const codigo = typeof dados?.erro === "string" ? dados.erro : "ERRO_API"
+    const mensagem =
+      typeof dados?.mensagem === "string" ? dados.mensagem : `Erro HTTP ${res.status}`
+    const correlationId =
+      typeof dados?.correlationId === "string" ? dados.correlationId : undefined
+
+    if (
+      status === 401 &&
+      Boolean(token) &&
+      !ignorarExpiracao &&
+      (codigo === "TOKEN_INVALIDO" || codigo === "TOKEN_AUSENTE")
+    ) {
+      limparUsuarioSessao("expirada")
+    }
+
+    throw new ErroApi(status, codigo, mensagem, correlationId)
   }
 
   return dados as T
 }
 
-// ==================== SESSÃO DO USUÁRIO LOGADO ====================
+// ==================== AUTENTICAÇÃO E SESSÃO (AuthController / HistoricoController) ====================
 
-const userListeners = new Set<() => void>()
-let cachedRaw: string | null = null
-let cachedUser: Usuario = usuarioMock
+export type ValidacaoSessaoResultado =
+  | { status: "autenticado"; usuario: Usuario }
+  | { status: "nao_autenticado" }
+  | { status: "sessao_expirada" }
+  | { status: "erro_rede"; usuario: Usuario }
 
-export function getUsuarioSessao(): Usuario {
-  if (typeof window === "undefined") return usuarioMock
-  try {
-    const salvo = localStorage.getItem(STORAGE_USER_KEY)
-    if (salvo !== cachedRaw) {
-      cachedRaw = salvo
-      cachedUser = salvo ? (JSON.parse(salvo) as Usuario) : usuarioMock
+let validacaoEmAndamento: {
+  token: string
+  promise: Promise<ValidacaoSessaoResultado>
+} | null = null
+
+export const apiAuth = {
+  login: async (dados: { cpfOuEmail: string; senha: string }) => {
+    const bruto = dados.cpfOuEmail.trim()
+    // Na API, UsuarioService.buscarPorCpfOuEmail compara CPF exato (11 dígitos sem máscara)
+    const cpfOuEmail = !bruto.includes("@") && isValidCpf(bruto) ? onlyDigits(bruto) : bruto
+
+    const resposta = await request<LoginResposta>("/login", {
+      method: "POST",
+      autenticado: false,
+      ignorarExpiracao: true,
+      body: JSON.stringify({
+        cpfOuEmail,
+        senha: dados.senha,
+      }),
+    })
+
+    const usuario = await request<Usuario>(`/usuarios/${resposta.usuarioId}`, {
+      token: resposta.token,
+      ignorarExpiracao: true,
+    })
+
+    setSessaoAutenticada(usuario, resposta.token, true)
+
+    return {
+      usuario,
+      token: resposta.token,
+      mensagem: resposta.mensagem,
     }
-    return cachedUser
-  } catch {
-    return usuarioMock
-  }
-}
+  },
 
-function getServerSnapshot(): Usuario {
-  return usuarioMock
-}
+  logout: async () => {
+    const token = getTokenSessao()
+    try {
+      if (token) {
+        await request<LogoutResposta>("/logout", {
+          method: "POST",
+          token,
+          ignorarExpiracao: true,
+        })
+      }
+    } catch {
+      // Mesmo que o token já tenha expirado ou a API esteja offline, encerra a sessão local
+    } finally {
+      limparUsuarioSessao("manual")
+    }
+  },
 
-export function setUsuarioSessao(u: Usuario) {
-  if (typeof window === "undefined") return
-  const raw = JSON.stringify(u)
-  cachedRaw = raw
-  cachedUser = u
-  localStorage.setItem(STORAGE_USER_KEY, raw)
-  userListeners.forEach((l) => l())
-}
+  validarSessao: async (): Promise<ValidacaoSessaoResultado> => {
+    const { token, usuario } = getSessaoSnapshot()
+    if (!token || !usuario) {
+      return { status: "nao_autenticado" }
+    }
 
-export function limparUsuarioSessao() {
-  if (typeof window === "undefined") return
-  cachedRaw = null
-  cachedUser = usuarioMock
-  localStorage.removeItem(STORAGE_USER_KEY)
-  userListeners.forEach((l) => l())
-}
+    if (tokensValidadosNaAba.has(token)) {
+      return { status: "autenticado", usuario }
+    }
 
-export function subscribeUsuarioSessao(cb: () => void) {
-  userListeners.add(cb)
-  return () => {
-    userListeners.delete(cb)
-  }
-}
+    if (validacaoEmAndamento?.token === token) {
+      return validacaoEmAndamento.promise
+    }
 
-export function useUsuarioAtivo(): Usuario {
-  return React.useSyncExternalStore(
-    subscribeUsuarioSessao,
-    getUsuarioSessao,
-    getServerSnapshot
-  )
+    const promise: Promise<ValidacaoSessaoResultado> = (async () => {
+      try {
+        // GET /historico valida o Bearer token no TokenService; GET /usuarios/{id} atualiza o perfil ativo
+        const [, atualizado] = await Promise.all([
+          request<RegistroAtividade[]>("/historico", {
+            token,
+            ignorarExpiracao: true,
+          }),
+          request<Usuario>(`/usuarios/${usuario.id}`, {
+            token,
+            ignorarExpiracao: true,
+          }),
+        ])
+
+        setSessaoAutenticada(atualizado, token, true)
+        return { status: "autenticado", usuario: atualizado }
+      } catch (err) {
+        if (err instanceof ErroApi && (err.status === 401 || err.status === 404)) {
+          limparUsuarioSessao("expirada")
+          return { status: "sessao_expirada" }
+        }
+        tokensValidadosNaAba.add(token)
+        return { status: "erro_rede", usuario }
+      } finally {
+        if (validacaoEmAndamento?.token === token) {
+          validacaoEmAndamento = null
+        }
+      }
+    })()
+
+    validacaoEmAndamento = { token, promise }
+    return promise
+  },
 }
 
 // ==================== SINCRONIZAÇÃO COM A API ====================
 
-let seedPromise: Promise<Usuario> | null = null
+let syncPromise: Promise<Usuario> | null = null
 
 export async function sincronizarSessaoComApi(): Promise<Usuario> {
-  if (seedPromise) return seedPromise
+  if (syncPromise) return syncPromise
 
-  seedPromise = (async () => {
+  syncPromise = (async () => {
     try {
-      const todos = await apiUsuarios.listar()
-      const temSalvoNoStorage =
-        typeof window !== "undefined" && localStorage.getItem(STORAGE_USER_KEY) !== null
-      const sessaoAtual = getUsuarioSessao()
-
-      // Se já existe um usuário logado no localStorage, procura ele na API pelo CPF ou ID
-      if (temSalvoNoStorage) {
-        const existente =
-          todos.find((u) => u.cpf === onlyDigits(sessaoAtual.cpf)) ??
-          todos.find((u) => u.id === sessaoAtual.id)
-
-        if (existente) {
-          setUsuarioSessao(existente)
-          return existente
-        }
-
-        // Se a API reiniciou mas o usuário estava logado no front, recria ele na API
-        const recriado = await apiUsuarios.criar({
-          nome: sessaoAtual.nome,
-          cpf: sessaoAtual.cpf,
-          email: sessaoAtual.email,
-          telefone: sessaoAtual.telefone,
-        })
-        setUsuarioSessao(recriado)
-        return recriado
+      const { token, usuario } = getSessaoSnapshot()
+      if (!token || !usuario) {
+        throw new ErroApi(401, "NAO_AUTENTICADO", "Faça login para continuar.")
       }
 
-      // Se não há ninguém logado e a API está vazia, cria dados de demonstração iniciais
-      if (todos.length === 0) {
-        const maria = await apiUsuarios.criar({
-          nome: "Maria da Silva",
-          cpf: "12345678900",
-          email: "maria@email.com",
-          telefone: "85988888888",
-        })
-        const joao = await apiUsuarios.criar({
-          nome: "João Pereira",
-          cpf: "98765432100",
-          email: "joao@email.com",
-          telefone: "85911112222",
-        })
-
-        await apiContas.criar({ numeroConta: "12345-6", usuarioId: maria.id })
-        await apiContas.depositar("12345-6", 2847.9)
-        await apiChaves.associar("12345-6", { tipo: "CPF", valor: "12345678900" })
-        await apiChaves.associar("12345-6", { tipo: "EMAIL", valor: "maria@email.com" })
-
-        await apiContas.criar({ numeroConta: "98765-0", usuarioId: joao.id })
-        await apiContas.depositar("98765-0", 1500)
-        await apiChaves.associar("98765-0", { tipo: "EMAIL", valor: "joao@email.com" })
-        await apiChaves.associar("98765-0", { tipo: "CPF", valor: "98765432100" })
-
-        setUsuarioSessao(maria)
-        return maria
+      const atualizado = await apiUsuarios.buscar(usuario.id)
+      setUsuarioSessao(atualizado)
+      return atualizado
+    } catch (err) {
+      if (err instanceof ErroApi && err.status === 404) {
+        limparUsuarioSessao("expirada")
+        throw new ErroApi(401, "SESSAO_EXPIRADA", "Sua sessão expirou. Faça login novamente.")
       }
-
-      setUsuarioSessao(todos[0])
-      return todos[0]
+      throw err
     } finally {
-      seedPromise = null
+      syncPromise = null
     }
   })()
 
-  return seedPromise
+  return syncPromise
+}
+
+// ==================== HISTÓRICO DE ATIVIDADES (HistoricoController) ====================
+
+export const apiHistorico = {
+  consultar: (tipo?: string) => {
+    const sufixo = tipo ? `?tipo=${encodeURIComponent(tipo)}` : ""
+    return request<RegistroAtividade[]>(`/historico${sufixo}`)
+  },
 }
 
 // ==================== ENDPOINTS DE USUÁRIOS ====================
@@ -186,69 +418,51 @@ export const apiUsuarios = {
 
   buscar: (id: number) => request<Usuario>(`/usuarios/${id}`),
 
-  login: async (dados: { login: string; senha: string }) => {
-    try {
-      return await request<Usuario>("/login", {
-        method: "POST",
-        body: JSON.stringify({
-          login: dados.login.trim(),
-          senha: dados.senha,
-        }),
-      })
-    } catch (err) {
-      // Compatibilidade caso a API em execução ainda não tenha sido reiniciada com a rota POST /login
-      if (err instanceof ErroApi && err.status === 404) {
-        const usuarios = await request<Usuario[]>("/usuarios")
-        const id = dados.login.trim()
-        const digitos = onlyDigits(id)
-        const encontrado = usuarios.find(
-          (u) =>
-            u.email.toLowerCase() === id.toLowerCase() ||
-            (digitos.length === 11 && u.cpf === digitos)
-        )
-        if (!encontrado) {
-          throw new ErroApi(
-            401,
-            "CREDENCIAIS_INVALIDAS",
-            "CPF/e-mail ou senha inválidos."
-          )
-        }
-        return encontrado
-      }
-      throw err
-    }
-  },
-
   criar: async (dados: {
     nome: string
     cpf: string
     email: string
     telefone: string
     senha?: string
-  }) => {
+  }): Promise<{ usuario: Usuario; senhaIgnoradaPelaApi: boolean }> => {
     const baseBody = {
       nome: dados.nome.trim(),
       cpf: onlyDigits(dados.cpf),
       email: dados.email.trim(),
       telefone: onlyDigits(dados.telefone),
     }
+
+    let usuario: Usuario
+    let senhaIgnoradaPelaApi = false
+
     try {
-      return await request<Usuario>("/usuarios", {
+      usuario = await request<Usuario>("/usuarios", {
         method: "POST",
-        body: JSON.stringify(
-          dados.senha ? { ...baseBody, senha: dados.senha } : baseBody
-        ),
+        autenticado: false,
+        ignorarExpiracao: true,
+        body: JSON.stringify(dados.senha ? { ...baseBody, senha: dados.senha } : baseBody),
       })
     } catch (err) {
-      // Compatibilidade caso a API em execução ainda esteja com a versão antiga do UsuarioRequest (sem campo senha)
-      if (err instanceof ErroApi && err.status === 500 && dados.senha) {
-        return await request<Usuario>("/usuarios", {
+      // Compatibilidade: em dev, UsuarioController.UsuarioRequest ainda não aceita o campo senha
+      const erroCampoDesconhecido =
+        err instanceof ErroApi &&
+        Boolean(dados.senha) &&
+        (err.status === 500 || (err.status === 400 && err.codigo === "REQUISICAO_INVALIDA"))
+
+      if (erroCampoDesconhecido) {
+        senhaIgnoradaPelaApi = true
+        usuario = await request<Usuario>("/usuarios", {
           method: "POST",
+          autenticado: false,
+          ignorarExpiracao: true,
           body: JSON.stringify(baseBody),
         })
+      } else {
+        throw err
       }
-      throw err
     }
+
+    return { usuario, senhaIgnoradaPelaApi }
   },
 
   atualizar: (id: number, dados: { nome: string; email: string; telefone: string }) =>

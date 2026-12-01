@@ -1,14 +1,15 @@
 "use client"
 
-import { Suspense } from "react"
+import { Suspense, useState } from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import {
   BarChart3,
   Bell,
   House,
   KeyRound,
   Landmark,
+  Loader2,
   LogOut,
   QrCode,
   ReceiptText,
@@ -31,7 +32,7 @@ import {
   SidebarSeparator,
   useSidebar,
 } from "@/components/ui/sidebar"
-import { limparUsuarioSessao, useUsuarioAtivo } from "@/lib/api"
+import { apiAuth, useUsuarioAtivo } from "@/lib/api"
 
 const gruposNavegacao = [
   {
@@ -108,9 +109,19 @@ function SidebarGruposAtivos() {
 }
 
 export function AppSidebar() {
+  const router = useRouter()
   const { setOpenMobile } = useSidebar()
   const usuario = useUsuarioAtivo()
+  const [saindo, setSaindo] = useState(false)
   const inicial = usuario.nome?.trim()?.[0]?.toUpperCase() || "U"
+
+  async function handleLogout() {
+    if (saindo) return
+    setSaindo(true)
+    setOpenMobile(false)
+    await apiAuth.logout()
+    router.replace("/login")
+  }
 
   return (
     <Sidebar collapsible="icon">
@@ -163,20 +174,14 @@ export function AppSidebar() {
 
           <SidebarMenuItem>
             <SidebarMenuButton
+              type="button"
               tooltip="Sair da conta"
-              render={
-                <Link
-                  href="/login"
-                  onClick={() => {
-                    limparUsuarioSessao()
-                    setOpenMobile(false)
-                  }}
-                />
-              }
+              disabled={saindo}
+              onClick={handleLogout}
               className="text-muted-foreground hover:text-destructive"
             >
-              <LogOut />
-              <span>Sair da conta</span>
+              {saindo ? <Loader2 className="animate-spin" /> : <LogOut />}
+              <span>{saindo ? "Saindo..." : "Sair da conta"}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

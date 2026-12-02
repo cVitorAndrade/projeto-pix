@@ -10,4 +10,4 @@ export const usuarioMock = {
 export type Usuario = typeof usuarioMock
 
 // Limite por transação PIX definido na API (TransacaoController.LIMITE_PIX / TransacaoService.LIMITE_TRANSFERENCIA)
-export const LIMITE_POR_PIX = 2000
+export const LIMITE_POR_PIX = 10000
